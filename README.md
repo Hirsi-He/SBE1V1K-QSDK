@@ -26,6 +26,19 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 | 有线 | 1× 10G LAN（RTL8261BE）、1× 2.5G WAN、2× 1G LAN |
 | 其他 | 温控风扇、状态灯、eMMC、ART/校准数据分区 |
 
+## 项目亮点
+
+- **原生 QSDK 14 / OpenWrt 24.10 / Linux 6.6**：IPQ9574 + 3× QCN9274 的完整板级移植。
+- **Wi-Fi 7 三频 + 多频合一 + MLO**：2.4G/5G/6G，同一 SSID/密码，MLO 多链路，
+  老设备自动 WPA2 兼容 BSS。
+- **NSS/PPE/ECM 硬件加速默认启用**：ECM `front_end_selection=5`、有线 PPE TCP、
+  WiFi PPE-DS，SFE 兜底；驱动 + 运行时配置都随 `prebuilt/` 底包提供。
+- **万兆/2.5G 有线**：10G RTL8261BE（`10gbase-r`）、2.5G WAN、2× 1G LAN。
+- **风扇/LED/温度**：自动/静音/性能/全速四种风扇模式 + 可拖曲线；
+  LED 三场景（启动/正常/异常）；概览页双温度 + 转速。
+- **免 QSDK 源码打包**：`prebuilt/` 编译底包 + `migration/repack.sh`，
+  改 rootfs/脚本/配置不需要 QSDK 源码。
+
 ## 已适配的板级功能
 
 - **Wi-Fi 7**：ath12k 多射频 wiphy / AP MLD（2.4G + 5G，6G 默认关闭，可在
@@ -47,6 +60,52 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 > （ECM init、`fse-off`、`ppe_vp=ds`、PPE sysctl）。本仓库不提供这些驱动的
 > 修改源码；从 QSDK 源码构建使用 QSDK 原始驱动组件，不保证与底包等价。
 
+## 实测性能（历史版本 / 不同测试条件）
+
+> 以下为不同版本的实测记录，不是当前固件的统一复测，也不是硬件上限。
+> 测试源/线路不同，数值会有差异。
+
+| 场景 | 版本 / 条件 | 吞吐 | CPU | 硬件加速 |
+|---|---|---:|---:|---|
+| PC 有线 LAN 下载 | v101-B，LAN 测速 | **1252 Mbps** | **27%**（峰值 38%） | ECM/SFE |
+| WiFi 5G LAN 下载 | v101-B，LAN 测速 | **1191 Mbps** | **15%**（峰值 28%） | ECM/SFE |
+| WiFi→WAN 外网（下载 / 上传） | v100-ecm2 | **1397 / 148 Mbps** | **27%** | PPE=34 / SFE=14 |
+| WiFi PPE-DS | v18（测试源受限） | **421 Mbps** | **≈5%** | PPE=2 / SFE=0 / EXC=0 |
+| 有线 PPE TCP ×8 流 | v18 | **≈300 Mbps** | **3.3%** | PPE |
+| 无 ECM 基线 | v101-B | 949 Mbps | 60%（峰值 85%） | 无 |
+
+- v101-B 的高吞吐主要走 **SFE**；v18 修复了 **WiFi PPE-DS** 和 **有线 PPE TCP**，
+  当前 `prebuilt/` 底包包含这些修复。
+- `421 Mbps` 受当时 WiFi 测试源限制；`10G` 口理论上限更高。
+- 表中 PC/WiFi 行为 **LAN 吞吐**；WiFi→WAN 行为**外网测速**。PC 有线的外网
+  测速未单独留存。
+- 判断硬件加速：有线看 `ecm_ppe_ipv4/tcp_accelerated_count`，WiFi 看
+  `ppe_ds_node_stats Tx_pkts`，不是 `ppe_vp` 的 `Tx_packets`。
+
+## 界面截图
+
+### Wi-Fi 多频合一 / MLO
+
+![Wi-Fi 多频合一](docs/images/wifi-multiband.png)
+
+![MLO 多链路](docs/images/wifi-mlo.png)
+
+多频合一让 2.4G/5G/6G 使用同一 SSID/密码；MLO 可让同一终端同时使用多个频段
+（需先开启多频合一）。截图中的开/关为界面配置项，保存后生效。
+
+### 风扇温控
+
+![风扇温控曲线](docs/images/fan-control.png)
+
+自动 / 静音 / 性能 / 全速四种模式；曲线可拖动调整，截图时约 **51°C / 1143 RPM**。
+
+### LED 场景
+
+![LED 配置](docs/images/led-control.png)
+
+启动中 / 正常工作 / 异常三场景；颜色、动作（常亮/闪烁/呼吸/彩虹）、亮度、
+速度均可配置，WAN 异常 90 秒自动切到异常。
+
 ## 目录结构
 
 ```
@@ -55,7 +114,8 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 ├── LICENSE                   GPL-2.0
 ├── docs/
 │   ├── BUILD-GUIDE.md        从 QSDK 源码到固件的完整构建步骤
-│   └── FLASH-GUIDE.md        刷机/救砖/分区安全说明
+│   ├── FLASH-GUIDE.md        刷机/救砖/分区安全说明
+│   └── images/               README 界面截图
 ├── feeds/                    OpenWrt feed 追加模板
 ├── prebuilt/                 预编译基础镜像（repack 用，含驱动/软件包）
 └── migration/
