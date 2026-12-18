@@ -74,12 +74,13 @@ BASE_IMG=/path/to/base.bin OVERLAY=/path/to/rootfs ./repack.sh
 
 - 完整 QSDK/OpenWrt 源码（请使用你自有的 QSDK 源码）；
 - ath12k/QSDK 驱动源码；
-- 作者对 NSS/PPE/ECM 硬件加速的修改补丁；
+- 作者对 NSS/PPE/ECM 硬件加速的修改补丁源码；
 - 刷机工具、设备授权/许可证、原厂备份。
 
-> `prebuilt/` 底包含编译后的驱动（含 QCN9274 BDF/hw2.0 适配）。从 QSDK
-> 源码构建时使用 QSDK 原始 ath12k，不含这些板级驱动改动，不能保证与底包
-> 等价；需要与底包一致的可工作 WiFi，请用 `repack.sh`。
+> `prebuilt/` 底包含编译后的驱动（含 QCN9274 BDF/hw2.0 适配），也包含支持
+> NSS/PPE/ECM 硬件加速的编译后驱动；默认底包不含启用/调优加速的运行时脚本。
+> 从 QSDK 源码构建时使用 QSDK 原始组件，不含作者的加速补丁，不能保证与底包
+> 等价；需要与底包一致的可工作 WiFi/加速，请用 `repack.sh`。
 
 构建时 QSDK 里的原始组件按 `seed/config` 参与编译；如需裁剪，请自行修改
 `.config`。

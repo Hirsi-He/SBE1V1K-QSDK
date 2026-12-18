@@ -123,11 +123,12 @@ offset 7168000    rootfs squashfs
 
 - **不包含**完整 QSDK 源码；
 - **不包含**ath12k/QSDK 驱动源码；
-- **不包含**高通 NSS/PPE/ECM 的修改补丁；
+- **不包含**高通 NSS/PPE/ECM 的修改补丁源码；
 - **不包含**刷机工具、设备授权/许可证、原厂备份；
-- `migration/seed/config` 仍按 QSDK 原始配置启用 NSS/PPE 包；`prebuilt/`
-  底包包含编译后的 QSDK 组件（如 `ecm.ko`、`qca-nss-ppe.ko`）。本仓库不包含
-  作者对这些组件的修改源码。
+- `prebuilt/` 底包含支持 NSS/PPE/ECM 硬件加速的编译后驱动（如 `ecm.ko`、
+  `qca-nss-ppe.ko`）；默认底包不含启用/调优加速的运行时脚本；
+- `migration/seed/config` 仍按 QSDK 原始配置启用 NSS/PPE 包；从 QSDK 源码
+  构建使用 QSDK 原始组件，不含作者的加速补丁，不能保证与底包等价。
 
 构建时 QSDK 中的原始组件按 `seed/config` 的配置参与编译。若不需要某些
 厂商组件，可在 `.config` 中自行关闭。

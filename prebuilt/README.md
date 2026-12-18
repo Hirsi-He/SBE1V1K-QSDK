@@ -16,8 +16,10 @@
 ## 它包含什么
 
 - 已编译的 QSDK kernel / 驱动 / 软件包（例如 `ecm.ko`、`qca-nss-ppe.ko` 等）；
+- 上述 `ecm.ko`/`qca-nss-ppe.ko` 等驱动支持 NSS/PPE/ECM 硬件加速；
 - OpenWrt rootfs、LuCI、板级脚本；
-- 不含授权校验脚本、ECM/PPE/FSE 的运行时配置脚本（默认底包已清理）。
+- 不含授权校验脚本、ECM/PPE/FSE 的运行时配置脚本（默认底包已清理）；
+  默认底包不含启用/调优加速的运行时脚本。
 
 ## 它不包含什么
 
