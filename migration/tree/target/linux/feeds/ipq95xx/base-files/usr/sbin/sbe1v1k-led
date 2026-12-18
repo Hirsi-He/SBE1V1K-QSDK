@@ -1,0 +1,190 @@
+#!/bin/sh
+# sbe1v1k-led —— SBE1V1K 状态指示灯（单颗 RGB）引擎
+#
+# 场景（UCI /etc/config/sbe1v1k-led 里的段名）：
+#   boot    启动中
+#   normal  正常工作
+#   fault   异常（WAN 掉线 / 手动触发）
+#
+# 每个场景：
+#   color       #RRGGBB（支持 red/green/blue/yellow/purple/white 旧写法）
+#   action      solid | blink | breathe | rainbow
+#   brightness  1-100（百分比，换算到 0-255 硬件）
+#   speed       闪烁/呼吸/轮转周期（毫秒）
+#
+# 用法：
+#   sbe1v1k-led run              守护进程（由 init.d 拉起）
+#   sbe1v1k-led apply <scenario> 切换场景
+#   sbe1v1k-led off              熄灭
+
+LED_ROOT="${LED_ROOT:-/sys/class/leds}"
+STATE_FILE="${STATE_FILE:-/var/run/sbe1v1k-led.json}"
+SCEN_FILE="${SCEN_FILE:-/var/run/sbe1v1k-led.scenario}"
+BREATH_STEPS=24
+
+is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
+
+uci_value() {
+	uci -q get "sbe1v1k-led.$1" 2>/dev/null || printf '%s\n' "$2"
+}
+
+# "#RRGGBB" / "RRGGBB" / 旧颜色名 -> red_level/green_level/blue_level (0-255)
+color_levels() {
+	local c="$1"
+	case "$c" in
+		red)    red_level=255 green_level=0   blue_level=0;   return 0 ;;
+		green)  red_level=0   green_level=160 blue_level=0;   return 0 ;;
+		blue)   red_level=0   green_level=0   blue_level=255; return 0 ;;
+		yellow) red_level=190 green_level=150 blue_level=0;   return 0 ;;
+		purple) red_level=255 green_level=0   blue_level=255; return 0 ;;
+		white)  red_level=200 green_level=200 blue_level=200; return 0 ;;
+	esac
+	c="${c#\#}"
+	case "$c" in
+		[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+		*) red_level=0 green_level=160 blue_level=0; return 0 ;;
+	esac
+	# BusyBox ash 不支持 16#xx 写法，用 printf 解析十六进制
+	red_level=$(printf '%d' "0x$(echo "$c" | cut -c1-2)")
+	green_level=$(printf '%d' "0x$(echo "$c" | cut -c3-4)")
+	blue_level=$(printf '%d' "0x$(echo "$c" | cut -c5-6)")
+	return 0
+}
+
+find_led() {
+	local color="$1" path
+	for path in "$LED_ROOT/$color:status" "$LED_ROOT"/*"$color"*; do
+		[ -w "$path/brightness" ] || continue
+		printf '%s\n' "$path"
+		return 0
+	done
+	return 1
+}
+
+set_channel() {
+	local color="$1" level="$2" path max
+	path="$(find_led "$color")" || return 1
+	max="$(cat "$path/max_brightness" 2>/dev/null || echo 255)"
+	is_uint "$max" && [ "$max" -ge 1 ] || max=255
+	printf '%s\n' "$((max * level / 255))" > "$path/brightness" 2>/dev/null
+}
+
+# set_rgb <r> <g> <b>：已含亮度缩放（0-255）
+set_rgb() {
+	local ok=true
+	set_channel red   "$1" || ok=false
+	set_channel green "$2" || ok=false
+	set_channel blue  "$3" || ok=false
+	available=$ok
+}
+
+# set_level <percent>：按当前场景 color×brightness×percent 输出
+set_level() {
+	local pct="$1"
+	set_rgb "$((red_level * brightness * pct / 10000))" \
+		"$((green_level * brightness * pct / 10000))" \
+		"$((blue_level * brightness * pct / 10000))"
+	current_percent="$pct"
+}
+
+load_scenario() {
+	scen="${1:-$(cat "$SCEN_FILE" 2>/dev/null)}"
+	case "$scen" in boot|normal|fault) ;; *) scen=normal ;; esac
+	color="$(uci_value "$scen.color" "#00c000")"
+	action="$(uci_value "$scen.action" solid)"
+	brightness="$(uci_value "$scen.brightness" 60)"
+	speed="$(uci_value "$scen.speed" 2000)"
+	enabled="$(uci_value "$scen.enabled" 1)"
+
+	case "$action" in solid|blink|breathe|rainbow) ;; *) action=solid ;; esac
+	is_uint "$brightness" && [ "$brightness" -ge 1 ] && [ "$brightness" -le 100 ] || brightness=60
+	is_uint "$speed" && [ "$speed" -ge 100 ] && [ "$speed" -le 20000 ] || speed=2000
+	[ "$enabled" = "0" ] || enabled=1
+	color_levels "$color"
+}
+
+write_status() {
+	local tmp="$STATE_FILE.$$"
+	printf '{"scenario":"%s","enabled":%s,"available":%s,"color":"%s","action":"%s","brightness":%s,"intensity":%s,' \
+		"$scen" "$([ "$enabled" = 1 ] && echo true || echo false)" "${available:-false}" \
+		"$color" "$action" "$brightness" "${current_percent:-0}" > "$tmp"
+	printf '"channels":{"red":%s,"green":%s,"blue":%s}}\n' \
+		"${red_level:-0}" "${green_level:-0}" "${blue_level:-0}" >> "$tmp"
+	mv "$tmp" "$STATE_FILE"
+}
+
+all_off() {
+	red_level=0 green_level=0 blue_level=0
+	set_rgb 0 0 0
+	current_percent=0
+}
+
+# hue(0-255) -> r/g/b 0-255（跑马灯用）
+set_hue() {
+	local h="$1" r g b
+	if [ "$h" -lt 85 ]; then
+		r=$((255 - h * 3)); g=$((h * 3)); b=0
+	elif [ "$h" -lt 170 ]; then
+		h=$((h - 85)); r=0; g=$((255 - h * 3)); b=$((h * 3))
+	else
+		h=$((h - 170)); r=$((h * 3)); g=0; b=$((255 - h * 3))
+	fi
+	[ "$r" -lt 0 ] && r=0
+	[ "$g" -lt 0 ] && g=0
+	[ "$b" -lt 0 ] && b=0
+	set_rgb "$((r * brightness / 100))" "$((g * brightness / 100))" "$((b * brightness / 100))"
+	current_percent=100
+}
+
+run_daemon() {
+	trap 'all_off; exit 0' INT TERM
+	while :; do
+		load_scenario
+		if [ "$enabled" != 1 ]; then
+			all_off; write_status; sleep 2; continue
+		fi
+		case "$action" in
+			solid)
+				set_level 100; write_status; sleep 2 ;;
+			blink)
+				set_level 100; write_status; usleep $((speed * 1000))
+				set_level 0;   write_status; usleep $((speed * 1000)) ;;
+			breathe)
+				us=$((speed * 1000 / (BREATH_STEPS * 2)))
+				i=0
+				while [ "$i" -le "$BREATH_STEPS" ]; do
+					set_level $((i * 100 / BREATH_STEPS)); write_status
+					usleep "$us"; i=$((i + 1))
+				done
+				i=$((BREATH_STEPS - 1))
+				while [ "$i" -ge 0 ]; do
+					set_level $((i * 100 / BREATH_STEPS)); write_status
+					usleep "$us"; i=$((i - 1))
+				done ;;
+			rainbow)
+				us=$((speed * 1000 / 32))
+				i=0
+				while [ "$i" -lt 32 ]; do
+					set_hue $((i * 255 / 32)); write_status
+					usleep "$us"; i=$((i + 1))
+				done ;;
+		esac
+	done
+}
+
+case "${1:-}" in
+	run) run_daemon ;;
+	apply)
+		case "${2:-}" in
+			boot|normal|fault) printf '%s\n' "$2" > "$SCEN_FILE" ;;
+			*) echo "usage: $0 apply boot|normal|fault" >&2; exit 1 ;;
+		esac
+		# procd 服务在跑就重启它，让场景立即生效
+		[ -x /etc/init.d/sbe1v1k-led ] && /etc/init.d/sbe1v1k-led running && \
+			/etc/init.d/sbe1v1k-led reload 2>/dev/null
+		;;
+	fault) printf 'fault\n' > "$SCEN_FILE"; [ -x /etc/init.d/sbe1v1k-led ] && \
+			/etc/init.d/sbe1v1k-led running && /etc/init.d/sbe1v1k-led reload 2>/dev/null ;;
+	off) all_off ;;
+	*) echo "Usage: $0 {run|apply <scenario>|fault|off}" >&2; exit 1 ;;
+esac

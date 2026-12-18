@@ -1,0 +1,287 @@
+#!/bin/sh
+# SBE1V1K fan control daemon with a per-profile, editable temperature curve.
+# Persistent config: /etc/sbe1v1k/fan.conf (p35). Fallback: UCI sbe1v1k-fancontrol.
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+HWMON_ROOT="${HWMON_ROOT:-/sys/class/hwmon}"
+THERMAL_ROOT="${THERMAL_ROOT:-/sys/class/thermal}"
+STATE_FILE="${STATE_FILE:-/var/run/sbe1v1k-fancontrol.json}"
+CONF="${FAN_CONF:-/etc/sbe1v1k/fan.conf}"
+
+is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
+in_range() { is_uint "$1" && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+uci_value() { uci -q get "sbe1v1k-fancontrol.main.$1" 2>/dev/null || printf '%s\n' "$2"; }
+
+# ---------------------------------------------------------------------------
+# configuration
+# ---------------------------------------------------------------------------
+load_config() {
+	[ -f "$CONF" ] && . "$CONF"
+
+	: ${PROFILE:=normal}
+	: ${STEP:=1}
+	: ${SMOOTH:=1}
+	: ${HYSTERESIS:=3}
+	: ${INTERVAL:=5}
+	: ${FAILSAFE:=90}
+	: ${MIN_TEMP:=30}
+	: ${MAX_SLEW:=10}
+
+	case "$PROFILE" in
+		normal|quiet|performance|full) ;;
+		game) PROFILE=full ;;
+		*) PROFILE=normal ;;
+	esac
+	in_range "$HYSTERESIS" 1 10 || HYSTERESIS=3
+	in_range "$INTERVAL" 2 30 || INTERVAL=5
+	in_range "$FAILSAFE" 70 110 || FAILSAFE=90
+	in_range "$MIN_TEMP" 20 50 || MIN_TEMP=30
+	in_range "$MAX_SLEW" 2 100 || MAX_SLEW=10
+
+	# Fallback curve from the old five-point UCI config.
+	if [ -z "$CURVE_NORMAL" ]; then
+		local t p c=""
+		for i in 1 2 3 4 5; do
+			t=$(uci_value point${i}_temp "")
+			p=$(uci_value point${i}_percent "")
+			is_uint "$t" && is_uint "$p" || continue
+			c="$c${c:+,}$t:$p"
+		done
+		[ -n "$c" ] || c="45:30,55:45,65:65,75:85,82:100"
+		CURVE_NORMAL="$c"
+	fi
+	[ -n "$CURVE_QUIET" ] || CURVE_QUIET="$CURVE_NORMAL"
+	[ -n "$CURVE_PERFORMANCE" ] || CURVE_PERFORMANCE="$CURVE_NORMAL"
+	[ -n "$CURVE_FULL" ] || CURVE_FULL="$CURVE_GAME"
+	[ -n "$CURVE_FULL" ] || CURVE_FULL="$CURVE_NORMAL"
+
+	eval "CURVE=\$CURVE_$(echo "$PROFILE" | tr 'a-z' 'A-Z')"
+	[ -n "$CURVE" ] || CURVE="$CURVE_NORMAL"
+
+	mode=$(uci_value mode auto)
+	enabled=$(uci_value enabled 1)
+	manual_percent=$(uci_value manual_percent 100)
+	in_range "$manual_percent" 0 100 || manual_percent=100
+}
+
+# percent at a given temperature for a step or linear curve
+curve_percent() {
+	local curve="$1" temp="$2" step="$3"
+	local oldifs pair t p prev_t=0 prev_p=0 first=1
+
+	oldifs=$IFS; IFS=','
+	set -- $curve
+	IFS=$oldifs
+
+	for pair in "$@"; do
+		t=${pair%%:*}; p=${pair##*:}
+		is_uint "$t" && is_uint "$p" || continue
+		if [ "$temp" -lt "$t" ]; then
+			if [ "$first" = "1" ]; then
+				echo 0
+			elif [ "$step" = "1" ]; then
+				echo "$prev_p"
+			else
+				echo $(( prev_p + (p - prev_p) * (temp - prev_t) / (t - prev_t) ))
+			fi
+			return
+		fi
+		prev_t=$t; prev_p=$p; first=0
+	done
+	echo "$prev_p"
+}
+
+# ---------------------------------------------------------------------------
+# PWM / temperature
+# ---------------------------------------------------------------------------
+find_fan_pwm() {
+	local hwmon name
+	for hwmon in "$HWMON_ROOT"/hwmon*; do
+		[ -r "$hwmon/name" ] || continue
+		name=$(cat "$hwmon/name" 2>/dev/null)
+		case "$name" in pwmfan|pwm-fan) ;; *) continue ;; esac
+		[ -w "$hwmon/pwm1" ] || continue
+		printf '%s\n' "$hwmon/pwm1"
+		return 0
+	done
+	return 1
+}
+
+set_pwm_percent() {
+	local percent="$1" pwm_path pwm_enable value
+	in_range "$percent" 0 100 || percent=100
+	pwm_path=$(find_fan_pwm) || return 1
+	pwm_enable="${pwm_path%/*}/pwm1_enable"
+	[ ! -w "$pwm_enable" ] || echo 1 > "$pwm_enable" 2>/dev/null || true
+	value=$((255 * percent / 100))
+	echo "$value" > "$pwm_path" 2>/dev/null || return 1
+	last_percent="$percent"
+	return 0
+}
+
+read_cpu_temperature() {
+	max_millidegree=0
+	for zone in "$THERMAL_ROOT"/thermal_zone*; do
+		[ -r "$zone/temp" ] || continue
+		type=$(cat "$zone/type" 2>/dev/null || true)
+		case "$type" in *ath12k*|*wifi*|*wlan*|*qcn*) continue ;; esac
+		value=$(cat "$zone/temp" 2>/dev/null || echo 0)
+		is_uint "$value" || continue
+		[ "$value" -gt 0 ] && [ "$value" -lt 150000 ] || continue
+		[ "$value" -le "$max_millidegree" ] || max_millidegree="$value"
+	done
+	[ "$max_millidegree" -gt 0 ] || return 1
+	printf '%s\n' $((max_millidegree / 1000))
+}
+
+record_temperature_source() {
+	id="$1"; value="$2"
+	in_range "$value" 0 150 || return 0
+	eval "${id}_temp=\$value"
+	eval "${id}_available=true"
+	if [ "$source_count" -eq 0 ] || [ "$value" -gt "$max_temp" ]; then
+		max_temp="$value"
+		hottest_sensor="$id"
+	fi
+	source_count=$((source_count + 1))
+}
+
+read_temperature_sources() {
+	local hwmon name value id fallback=0
+	wifi0_temp=null wifi0_available=false
+	wifi1_temp=null wifi1_available=false
+	wifi2_temp=null wifi2_available=false
+	cpu_temp=null cpu_available=false
+	max_temp=0 hottest_sensor=unknown source_count=0
+
+	for hwmon in "$HWMON_ROOT"/hwmon*; do
+		[ -r "$hwmon/name" ] && [ -r "$hwmon/temp1_input" ] || continue
+		name=$(cat "$hwmon/name" 2>/dev/null)
+		case "$name" in ath12k_hwmon|ath12k*) ;; *) continue ;; esac
+		value=$(cat "$hwmon/temp1_input" 2>/dev/null || true)
+		is_uint "$value" || continue
+		[ "$value" -gt 1000 ] && value=$((value / 1000))
+		in_range "$value" 0 150 || continue
+		# The three radios register in PCI order: wifi0, wifi2, wifi1.
+		case "$fallback" in
+			0) id=wifi0 ;;
+			1) id=wifi2 ;;
+			2) id=wifi1 ;;
+			*) continue ;;
+		esac
+		fallback=$((fallback + 1))
+		record_temperature_source "$id" "$value"
+	done
+	record_temperature_source cpu "$(read_cpu_temperature 2>/dev/null || true)"
+	[ "$source_count" -gt 0 ]
+}
+
+write_status() {
+	status_enabled="$1" status_mode="$2" status_temp="$3" status_sensor="$4"
+	status_percent="$5" status_state="$6" status_available="$7"
+	tmp="$STATE_FILE.$$"
+	printf '{"enabled":%s,"mode":"%s","profile":"%s","temperature":%s,"sensor":"%s",' \
+		"$status_enabled" "$status_mode" "$PROFILE" "$status_temp" "$status_sensor" > "$tmp"
+	printf '"percent":%s,"state":%s,"available":%s,"config_valid":true,"sources":[' \
+		"$status_percent" "$status_state" "$status_available" >> "$tmp"
+	first=1
+	for id in wifi0 wifi1 wifi2 cpu; do
+		eval "source_temp=\$${id}_temp"
+		eval "source_available=\$${id}_available"
+		[ "$first" -eq 1 ] || printf ',' >> "$tmp"
+		first=0
+		printf '{"id":"%s","temperature":%s,"available":%s}' \
+			"$id" "$source_temp" "$source_available" >> "$tmp"
+	done
+	printf ']}\n' >> "$tmp"
+	mv "$tmp" "$STATE_FILE"
+}
+
+safe_full_speed() { set_pwm_percent 100 >/dev/null 2>&1 || true; }
+
+run_daemon() {
+	current_percent=100
+	last_percent=100
+	trap 'safe_full_speed; exit 0' INT TERM
+	trap 'reload_now=1' HUP
+	echo $$ > /var/run/sbe1v1k-fancontrol.pid
+
+	# Establish cooling before parsing configuration or starting services.
+	safe_full_speed
+
+	while :; do
+		load_config
+		available=true
+		status_enabled=true
+		status_mode="$mode"
+		status_state=0
+		status_sensor=unknown
+		status_temp=0
+		desired_percent=100
+		sensor_valid=false
+
+		if read_temperature_sources; then
+			sensor_valid=true
+			status_temp="$max_temp"
+			status_sensor="$hottest_sensor"
+		fi
+
+		if [ "$enabled" != "1" ]; then
+			status_enabled=false
+			status_mode=disabled
+			desired_percent=100
+		elif [ "$sensor_valid" != true ] || [ "$max_temp" -ge "$FAILSAFE" ]; then
+			status_mode=failsafe
+			desired_percent=100
+		elif [ "$mode" = full ]; then
+			desired_percent=100
+		elif [ "$mode" = manual ]; then
+			desired_percent="$manual_percent"
+		else
+			desired_percent=$(curve_percent "$CURVE" "$max_temp" "$STEP")
+			# Cooling hysteresis: stay at the warmer curve until the
+			# temperature has dropped by HYSTERESIS degrees.
+			if [ "$desired_percent" -lt "$current_percent" ]; then
+				hyst_percent=$(curve_percent "$CURVE" $((max_temp + HYSTERESIS)) "$STEP")
+				[ "$hyst_percent" -gt "$desired_percent" ] && desired_percent="$hyst_percent"
+			fi
+		fi
+
+		# Optional slew limit: at most MAX_SLEW percent per sample.
+		if [ "$SMOOTH" = "1" ]; then
+			delta=$((desired_percent - current_percent))
+			if [ "$delta" -gt "$MAX_SLEW" ]; then
+				desired_percent=$((current_percent + MAX_SLEW))
+			elif [ "$delta" -lt $((0 - MAX_SLEW)) ]; then
+				desired_percent=$((current_percent - MAX_SLEW))
+			fi
+		fi
+		in_range "$desired_percent" 0 100 || desired_percent=100
+
+		if ! set_pwm_percent "$desired_percent"; then
+			available=false
+			current_percent=100
+		else
+			current_percent="$desired_percent"
+		fi
+		write_status "$status_enabled" "$status_mode" "$status_temp" \
+			"$status_sensor" "$current_percent" "$status_state" "$available"
+		# Sleep in one-second slices so a SIGHUP from the UI reloads the
+		# curve immediately instead of after the full sampling interval.
+		reload_now=0
+		elapsed=0
+		while [ "$elapsed" -lt "$INTERVAL" ]; do
+			[ "$reload_now" = "1" ] && break
+			sleep 1
+			elapsed=$((elapsed + 1))
+		done
+	done
+}
+
+case "${1:-}" in
+	run) run_daemon ;;
+	full) safe_full_speed ;;
+	*) echo "Usage: $0 {run|full}" >&2; exit 1 ;;
+esac

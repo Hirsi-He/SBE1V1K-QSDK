@@ -1,0 +1,73 @@
+#!/bin/sh /etc/rc.common
+# SBE1V1K: front-panel Ethernet port LEDs.
+#
+# 只管网口灯。蓝色/绿色/红色状态灯由 sbe1v1k-led 负责，勿混。
+#
+#   2.5G WAN : 回退为 v100 上实测正常的映射（用户确认 OEM 值不对）
+#   1G  LAN  : OEM 值（PHY 0x12/0x13）
+#   10G LAN  : OEM RTL8261N 值（v101-A 的 0x03ff 组合在本机不对）
+#
+# PHY 收到这些 pattern 字后自行驱动 LED（link + tx/rx blink），不占 CPU；
+# 但 PHY 复位/驱动重载会清掉，所以每次开机重放。
+START=20
+
+phy_set() { ssdk_sh debug phy set "$1" "$2" "$3" >/dev/null 2>&1; }
+
+apply_leds() {
+	# 2.5G WAN (QCA8081 @0x1c) —— v100 值
+	phy_set 0x1c 0x40078074 0x8070 || return 1
+	phy_set 0x1c 0x40078075 0x0004 || return 1
+	phy_set 0x1c 0x40078078 0x2600 || return 1
+	phy_set 0x1c 0x40078079 0x0004 || return 1
+	phy_set 0x1c 0x40078076 0x0000 || return 1
+	phy_set 0x1c 0x40078077 0x0004 || return 1
+	phy_set 0x1c 0x4007901a 0x0006 || return 1
+
+	# 1G LAN (QCA8075 @0x12/0x13) —— OEM 值
+	for phy in 0x12 0x13; do
+		phy_set $phy 0x40078074 0x8670 || return 1
+		phy_set $phy 0x40078076 0x19f0 || return 1
+	done
+
+	# 10G LAN (RTL8261N, MMD 0x1e vendor LED registers) —— OEM 值
+	phy_set 0x0 0x401e0011 0xb    || return 1
+	phy_set 0x0 0x401e0015 0xfe00 || return 1
+	phy_set 0x0 0x401e0016 0x31f  || return 1
+	phy_set 0x0 0x401e0017 0x1ff  || return 1
+	phy_set 0x0 0x401e0018 0x2e0  || return 1
+	return 0
+}
+
+start() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "askey,sbe1v1k" ] || return 0
+
+	# 内核 netdev LED 节点会跟 PHY 寄存器抢控制权，先全部设为 none；
+	# 并清掉旧镜像写入的 system.led_wan_* / mdio 触发段。
+	for led in /sys/class/leds/90000.mdio-1:*; do
+		[ -w "$led/trigger" ] && echo none > "$led/trigger"
+	done
+	uci -q delete system.led_wan_green
+	uci -q delete system.led_wan_yellow
+	for sec in $(uci show system 2>/dev/null |
+		     sed -n "s/^system\.\([^.]*\)\.sysfs='90000\.mdio[^']*'.*/\1/p"); do
+		uci -q delete "system.$sec"
+	done
+	uci -q commit system 2>/dev/null
+
+	command -v ssdk_sh >/dev/null 2>&1 || return 0
+
+	# SSDK 在 PHY 驱动之后才初始化，并会重置 LED 映射；后台重试，不阻塞开机。
+	(
+		attempt=0
+		while [ "$attempt" -lt 90 ]; do
+			attempt=$((attempt + 1))
+			if apply_leds; then
+				logger -t sbe1v1k-ethernet-leds "port LED maps applied"
+				return 0
+			fi
+			sleep 1
+		done
+		logger -t sbe1v1k-ethernet-leds "port LED maps unavailable"
+	) &
+	return 0
+}

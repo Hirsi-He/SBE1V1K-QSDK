@@ -1,0 +1,9 @@
+{
+	"luci-mod-status-index": {
+		"read": {
+			"file": {
+				"/tmp/sbe1v1k-mld-links": [ "read" ]
+			}
+		}
+	}
+}

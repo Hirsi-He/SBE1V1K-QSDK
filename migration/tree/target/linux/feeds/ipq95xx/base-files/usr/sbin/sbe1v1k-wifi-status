@@ -1,0 +1,65 @@
+#!/bin/sh
+# Status HTML for the WiFi page: band cards (2.4G/5G/6G) + deduped stations.
+CONF=/etc/sbe1v1k/wifi.conf
+[ -f "$CONF" ] && . "$CONF"
+: ${UNIFY:=0}
+: ${SSID:=OpenWrt-7}
+: ${SSID_2G:=OpenWrt}
+: ${SSID_5G:=OpenWrt-5G}
+: ${SSID_6G:=OpenWrt-6G}
+
+u() { uci -q get "wireless.$1" 2>/dev/null; }
+
+ssid_for() {
+	case "$1" in
+		0) [ "$UNIFY" = "1" ] && printf '%s' "$SSID" || printf '%s' "$SSID_2G" ;;
+		1) [ "$UNIFY" = "1" ] && printf '%s' "$SSID" || printf '%s' "$SSID_5G" ;;
+		2) [ "$UNIFY" = "1" ] && printf '%s' "$SSID" || printf '%s' "$SSID_6G" ;;
+	esac
+}
+
+echo '<h3>无线概况</h3><div class="sbe-bands">'
+for i in 0 1 2; do
+	case "$i" in
+		0) nm=2.4G ;;
+		1) nm=5G ;;
+		2) nm=6G ;;
+	esac
+	dis=$(u radio0_band$i.disabled)
+	hm=$(u radio0_band$i.htmode)
+	ch=$(u radio0_band$i.channel)
+	[ "$dis" = "0" ] && st="已开启" || st="已关闭"
+	echo "<div class=\"sbe-band\"><div class=\"sbe-band-title\"><b>$nm</b></div>"
+	echo "<div>SSID: $(ssid_for $i)</div>"
+	echo "<div>信道: ${ch:-自动} / ${hm:-自动}</div>"
+	echo "<div>状态: $st</div></div>"
+done
+echo '</div>'
+
+TMP=/tmp/sbe-stations.$$
+for if in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
+	iw dev "$if" station dump 2>/dev/null
+done > "$TMP" 2>/dev/null
+
+echo '<h3>已连接设备</h3><table class="table"><thead><tr>'
+echo '<th>主机</th><th>MAC</th><th>信号</th><th>发送速率</th></tr></thead><tbody>'
+awk '
+/Station / { mac=$2; sig=""; rate=""; next }
+/signal avg:/ { if (sig=="") sig=$3 }
+/tx bitrate:/ { if (rate=="") rate=$3" "$4 }
+/^$/ { if (mac!="" && !seen[mac]++) { print mac "|" sig "|" rate }; mac="" }
+END { if (mac!="" && !seen[mac]++) print mac "|" sig "|" rate }
+' "$TMP" 2>/dev/null | while IFS='|' read -r mac sig rate; do
+	host=$(awk -v m="$mac" 'tolower($2)==tolower(m){print $4"|"$3; exit}' /tmp/dhcp.leases 2>/dev/null)
+	name=${host%%|*}
+	ip=${host##*|}
+	[ -n "$name" ] || name="未知"
+	[ "$name" = "$host" ] && ip=""
+	if [ -n "$ip" ]; then
+		echo "<tr><td>$name ($ip)</td><td>$mac</td><td>${sig:-?} dBm</td><td>${rate:-?}</td></tr>"
+	else
+		echo "<tr><td>$name</td><td>$mac</td><td>${sig:-?} dBm</td><td>${rate:-?}</td></tr>"
+	fi
+done
+rm -f "$TMP"
+echo '</tbody></table>'

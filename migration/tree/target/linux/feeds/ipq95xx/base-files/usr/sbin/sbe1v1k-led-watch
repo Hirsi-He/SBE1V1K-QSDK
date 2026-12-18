@@ -1,0 +1,49 @@
+#!/bin/sh
+# sbe1v1k-led-watch —— 场景看护
+#
+#   * 开机 120 秒内保持 boot，之后切 normal（按 uptime 判断，服务重启不会重置计时）
+#   * 每 30 秒检查 WAN（eth1 有 IPv4 且存在默认路由）：
+#       - 连续 3 次异常（约 90 秒）→ fault
+#       - 恢复正常                → normal
+
+SCEN=/var/run/sbe1v1k-led.scenario
+
+set_scen() {
+	[ "$(cat "$SCEN" 2>/dev/null)" = "$1" ] && return 0
+	printf '%s\n' "$1" > "$SCEN"
+	logger -t sbe1v1k-led "scenario -> $1"
+}
+
+uptime_s() {
+	cut -d. -f1 /proc/uptime 2>/dev/null || echo 0
+}
+
+# 等系统过启动阶段（按 uptime，最多等 5 分钟）
+i=0
+while [ "$i" -lt 60 ]; do
+	u=$(uptime_s)
+	[ "$u" -ge 120 ] 2>/dev/null && break
+	sleep 5
+	i=$((i + 1))
+done
+[ "$(cat "$SCEN" 2>/dev/null)" = boot ] && set_scen normal
+
+bad=0
+while :; do
+	sleep 30
+
+	ok=1
+	ip -4 addr show eth1 2>/dev/null | grep -q 'inet ' || ok=0
+	ip route show default 2>/dev/null | grep -q '^default' || ok=0
+
+	if [ "$ok" = 1 ]; then
+		bad=0
+		[ "$(cat "$SCEN" 2>/dev/null)" = fault ] && set_scen normal
+	else
+		bad=$((bad + 1))
+		if [ "$bad" -ge 3 ]; then
+			set_scen fault
+			bad=0
+		fi
+	fi
+done

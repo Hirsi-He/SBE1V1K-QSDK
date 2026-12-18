@@ -1,0 +1,4 @@
+#!/bin/sh
+# 首次启动 / 恢复出厂后，把网口灯脚本挂进 rc.d
+[ -x /etc/init.d/sbe1v1k-ethernet-leds ] && /etc/init.d/sbe1v1k-ethernet-leds enable
+exit 0

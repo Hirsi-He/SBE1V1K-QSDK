@@ -1,0 +1,186 @@
+#!/bin/sh /etc/rc.common
+# SBE1V1K 每次启动的默认值校正（不依赖 uci-defaults：那些只在首次启动跑一次、
+# 跑完即删，且会被上一版固件在 rootfs_data 里留下的 whiteout 遮住）
+# START=99：等网络/服务全部起来后再跑；S95 时 br-lan 可能还没拿到 IP
+START=99
+
+# 1) 网络：WAN=eth1(2.5G)，br-lan=eth0/eth2/eth3，LAN 192.168.10.1
+fix_network() {
+	uci -q get network.lan >/dev/null 2>&1 || return 0
+
+	# LAN IP：只在还是 OpenWrt 旧默认值（或空）时纠正 —— 不覆盖用户主动改过的设置
+	local cur
+	cur=$(uci -q get network.lan.ipaddr)
+	case "$cur" in
+		192.168.1.1|"")
+			uci -q set network.lan.ipaddr='192.168.10.1'
+			uci -q set network.lan.netmask='255.255.255.0'
+			[ "$(uci -q get network.lan.proto)" = "static" ] || uci -q set network.lan.proto='static'
+			;;
+	esac
+	uci -q set network.wan.device='eth1'
+	uci -q get network.wan.proto >/dev/null 2>&1 && uci -q set network.wan.proto='dhcp'
+	uci -q get network.wan6 >/dev/null 2>&1 && uci -q set network.wan6.device='eth1'
+	# 固定 ULA，避免每次启动随机 /48 导致 LAN IPv6 地址变来变去
+	uci -q get network.globals >/dev/null 2>&1 || uci -q set network.globals='globals'
+	uci -q set network.globals.ula_prefix='fd48:f379:6e00::/48'
+
+	# 把 br-lan 的桥口固定成 eth0 eth2 eth3
+	local idx=0 name
+	while :; do
+		name=$(uci -q get "network.@device[$idx].name")
+		[ -z "$name" ] && break
+		if [ "$name" = "br-lan" ]; then
+			uci -q set "network.@device[$idx].ports"='eth0 eth2 eth3'
+			uci -q set "network.@device[$idx].type"='bridge'
+		fi
+		idx=$((idx+1))
+	done
+	uci -q commit network
+}
+
+# 2) DHCP：确保 lan 池存在（旧 rootfs_data 里可能是残的）
+fix_dhcp() {
+	[ -s /etc/config/dhcp ] || return 0
+	uci -q get dhcp.lan >/dev/null 2>&1 || uci -q set dhcp.lan='dhcp'
+	uci -q set dhcp.lan.interface='lan'
+	uci -q set dhcp.lan.start='100'
+	uci -q set dhcp.lan.limit='150'
+	uci -q set dhcp.lan.leasetime='12h'
+	uci -q get dhcp.wan >/dev/null 2>&1 || uci -q set dhcp.wan='dhcp'
+	uci -q set dhcp.wan.interface='wan'
+	uci -q set dhcp.wan.ignore='1'
+	uci -q commit dhcp
+}
+
+# 3) 中文界面：只在用户没主动选过时设置（auto/空）
+fix_lang() {
+	local cur
+	cur=$(uci -q get luci.main.lang)
+	case "$cur" in
+		""|auto) uci -q set luci.main.lang='zh_cn'; uci -q commit luci ;;
+	esac
+}
+
+# 5) WAN 2.5G：QCA8081 在启动约 36s 才 Link up；S99 也在 35s 左右跑，
+#    这里只等 carrier，绝不能主动 down/up（那会把正在 autoneg 的链路打断，
+#    反而永远起不来）。
+wait_wan_link() {
+	local i=0
+	while [ $i -lt 60 ]; do
+		[ "$(cat /sys/class/net/eth1/carrier 2>/dev/null)" = "1" ] && break
+		sleep 1; i=$((i+1))
+	done
+	echo "S99: wan carrier=$(cat /sys/class/net/eth1/carrier 2>/dev/null) wait=$i" > /dev/ttyMSM0 2>/dev/null
+}
+
+# 6) IPv6：上游不委派 PD，LAN 用 ULA + masq6(NAT66)
+fix_ipv6() {
+	uci -q set dhcp.lan.ra='server'
+	uci -q set dhcp.lan.dhcpv6='server'
+	uci -q set dhcp.lan.ra_slaac='1'
+	uci -q set dhcp.lan.ra_default='2'
+	local idx=0 name
+	while :; do
+		name=$(uci -q get "firewall.@zone[$idx].name")
+		[ -z "$name" ] && break
+		if [ "$name" = "wan" ]; then
+			# 注意：整段带引号时不能再套单引号，否则 UCI 会存成 '1'
+			# （含引号的字符串），fw4 会报 invalid options 并跳过整个
+			# forwarding/NAT，DHCP、IPv4 NAT、IPv6 masq6 全没了。
+			uci -q set "firewall.@zone[$idx].masq6=1"
+			uci -q set "firewall.@zone[$idx].masq=1"
+		fi
+		idx=$((idx+1))
+	done
+	uci -q commit dhcp
+	uci -q commit firewall
+	/etc/init.d/odhcpd enable
+	/etc/init.d/odhcpd start
+	/etc/init.d/firewall restart
+}
+
+# 6b) network restart 后 WAN 可能又掉/晚起：等 carrier + DHCP，必要时 ifup
+fix_wan() {
+	local i=0 retried=0
+	while [ $i -lt 25 ]; do
+		ip -4 addr show eth1 2>/dev/null | grep -q 'inet 192\.168\.1\.' && break
+		if [ "$(cat /sys/class/net/eth1/carrier 2>/dev/null)" = "1" ] && [ $retried -lt 2 ] && [ $i -ge 5 ]; then
+			ifup wan 2>/dev/null
+			retried=$((retried+1))
+			i=0
+		fi
+		sleep 1; i=$((i+1))
+	done
+	echo "S99: wan ip=$(ip -4 addr show eth1 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)" > /dev/ttyMSM0 2>/dev/null
+}
+
+# 7) WAN6 的默认路由是 from 2409.../64 的源限定路由；LAN 的 ULA 需要
+#    一条不限源的默认路由，否则 NAT66 之前就因无路由被丢。
+fix_wan_route6() {
+	local gw i=0
+	while [ $i -lt 20 ]; do
+		gw=$(ip -6 route show default dev eth1 2>/dev/null | sed -n 's/.*via \([^ ]*\).*/\1/p' | head -1)
+		[ -n "$gw" ] && break
+		sleep 1; i=$((i+1))
+	done
+	[ -n "$gw" ] && ip -6 route replace default via "$gw" dev eth1 metric 1024
+}
+
+start() {
+	fix_network
+	fix_dhcp
+	fix_lang
+	wait_wan_link
+	# 上面只改了 UCI；netifd 可能已经用旧配置启动了，必须重启让它应用
+	/etc/init.d/network restart
+	echo "S99: network restarted" > /dev/ttyMSM0 2>/dev/null
+	# 等 br-lan 真正拿到 10.1，再拉起 dnsmasq
+	i=0
+	while [ $i -lt 20 ]; do
+		ip -4 addr show br-lan 2>/dev/null | grep -q '192.168.10.1' && break
+		sleep 1
+		i=$((i+1))
+	done
+	echo "S99: br-lan wait=$i" > /dev/ttyMSM0 2>/dev/null
+	fix_wan
+	fix_ipv6
+	fix_wan_route6
+	# DHCP 回复的 UDP 校验和：br-lan 的 tx-checksum offload 会让发出去的
+	# DHCP Reply 校验和错误（iPhone/小米会直接丢弃），强制软件计算。
+	ethtool -K br-lan tx off 2>/dev/null
+	# QSDK 默认只在客户端置了广播标志时才广播 DHCP 回复；小米 WiFi 7
+	# 客户端不置该标志，又丢弃单播 Offer，导致一直拿不到 IP。这里在
+	# dnsmasq 的 conf-dir 里加全局广播 + interface。
+	/etc/init.d/dnsmasq enable 2>/dev/null
+	for f in /var/etc/dnsmasq.conf.*; do
+		[ -s "$f" ] || continue
+		d=$(sed -n 's/^conf-dir=//p' "$f" | head -1)
+		if [ -n "$d" ]; then
+			mkdir -p "$d"
+			printf 'dhcp-broadcast\ninterface=br-lan\n' > "$d/10-sbe1v1k.conf"
+		fi
+		break
+	done
+	# network restart 时 procd 可能在 br-lan 还没拿到 IP 就起了 dnsmasq，
+	# 那样不会监听 67（DHCP 不工作）。等 br-lan 就绪后重启一次，并校验端口；
+	# 还不行就按生成的配置手动补 interface=br-lan 再拉起。
+	/etc/init.d/dnsmasq restart 2>/dev/null
+	sleep 2
+	if ! netstat -lnup 2>/dev/null | grep -q ':67'; then
+		/etc/init.d/dnsmasq stop 2>/dev/null
+		killall dnsmasq 2>/dev/null
+		sleep 1
+		for f in /var/etc/dnsmasq.conf.*; do
+			[ -s "$f" ] || continue
+			grep -q '^interface=br-lan' "$f" || echo 'interface=br-lan' >> "$f"
+			/usr/sbin/dnsmasq -C "$f" 2>/dev/null
+			break
+		done
+		sleep 1
+	fi
+	netstat -lnup 2>/dev/null | grep ':67' > /dev/ttyMSM0 2>/dev/null
+	logger -t sbe1v1k-defaults "network/dhcp/lang defaults applied"
+}
+
+boot() { start; }

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
+/*
+ * SBE1V1K: 修正 ath12k MHI IOVA 窗口被截断的问题（WiFi 不出现 / BAD_TRE）
+ *
+ * 现象：
+ *   ath12k 探测到三块 QCN9274，MHI 进入 MISSION MODE 后立刻报
+ *       mhi mhiN: Unknown event 0x11      (= MHI_EV_CC_BAD_TRE)
+ *   QMI 永远不就绪（没有 "Sending iova ..."/wiphy/wlan0）。
+ *
+ * 原因：
+ *   chainloader(SBL) 在 FDT 里把 /memory@40000000 的 reg 改写成两块：
+ *       bank0 = 0x40000000, size 0x40000000   (真实的 1GiB)
+ *       bank1 = 0x4a500000, size 0x00100000   (SBL 的 “system memory” 1MiB，
+ *                                              被 U-Boot 误当成内存 bank)
+ *   ath12k_mhi_register() 用 *最后一块* memory bank 的 end 作为 MHI IOVA
+ *   窗口上界，于是窗口被截断为 0x40000000..0x4a5fffff（~166MiB）。
+ *   位于该窗口之上的 host buffer 全被 QCN9274 固件拒绝（BAD_TRE），
+ *   QRTR/QMI 因此无法建立。
+ *
+ * 修复：
+ *   在 ipq9574.dtsi（含 /memory@40000000）之前先声明一个显式 size 的 memory
+ *   节点。bootloader 只改写 /memory@40000000，不会动这个节点，而
+ *   of_find_node_by_type() 返回树中第一个 device_type="memory" 节点，
+ *   于是 ath12k 得到正确的窗口 0x40000000..0x7fffffff。
+ *
+ * 注：更“正统”的修法是改 ath12k 的 mhi.c（对多 bank 取 max(end)），
+ *     但那样要重编 ath12k.ko，本板当前用 DTB 方案即可，零模块改动。
+ */
+
+/ {
+	memoryfix {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x40000000>;	/* 1 GiB @ 0x40000000 */
+	};
+};

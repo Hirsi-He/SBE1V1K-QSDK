@@ -1,0 +1,80 @@
+#!/bin/sh /etc/rc.common
+
+START=20
+
+. /lib/functions/system.sh
+
+# 2.5G port (QCA8081, PHY 0x1c):
+#   LED2 = green, link on (all speeds)
+#   LED0 = yellow, TX/RX activity
+#   LED1 = unused, off
+apply_qca8081_leds() {
+	local a
+	for a in \
+		"0x1c 0x40078074 0x8070" \
+		"0x1c 0x40078075 0x0004" \
+		"0x1c 0x40078078 0x2600" \
+		"0x1c 0x40078079 0x0004" \
+		"0x1c 0x40078076 0x0000" \
+		"0x1c 0x40078077 0x0004" \
+		"0x1c 0x4007901a 0x0006"; do
+		set -- $a
+		ssdk_sh debug phy set "$1" "$2" "$3" >/dev/null || return 1
+	done
+}
+
+# 1G ports (QCA8075, PHY 0x10-0x13):
+#   LED1 = green, link on (all speeds)
+#   LED0 = yellow, TX/RX activity
+apply_qca8075_leds() {
+	local p
+	for p in 0x10 0x11 0x12 0x13; do
+		ssdk_sh debug phy set "$p" 0x40078076 0x0070 >/dev/null || return 1
+		ssdk_sh debug phy set "$p" 0x40078074 0x2600 >/dev/null || return 1
+	done
+}
+
+# 10G port (RTL8261N/BE, PHY 0x0), LED block in MMD30:
+#   0x16 = yellow LED pattern, 0x18 = green LED pattern,
+#   0x15 bits [7:4] = activity blink enable for the yellow LED.
+#   pattern bit9 = enable, bits[5:0] = link speed mask (10M..10G),
+#   so 0x03ff = "on for every link speed".
+#
+#   green  : link on, all speeds   -> steady
+#   yellow : link on, all speeds   -> steady when idle, blinks with traffic
+#
+# NOTE: do not clear these to 0 (an earlier version did, which killed the
+# 10G LEDs completely).
+apply_rtl8261n_leds() {
+	local a
+	ssdk_sh debug phy get 0x0 0x401e0015 >/dev/null 2>&1 || return 1
+	for a in \
+		"0x0 0x401e0015 0x00f0" \
+		"0x0 0x401e0016 0x03ff" \
+		"0x0 0x401e0018 0x03ff"; do
+		set -- $a
+		ssdk_sh debug phy set "$1" "$2" "$3" >/dev/null || return 1
+	done
+}
+
+apply_leds() {
+	apply_qca8081_leds && apply_qca8075_leds && apply_rtl8261n_leds
+}
+
+start() {
+	[ "$(board_name)" = "askey,sbe1v1k" ] || return 0
+
+	# SSDK initializes after the PHY drivers and resets the LED maps.
+	local attempt=0
+	while [ "$attempt" -lt 30 ]; do
+		attempt=$((attempt + 1))
+		if apply_leds; then
+			logger -t sbe1v1k-ethernet-leds "port LED maps applied"
+			return 0
+		fi
+		sleep 1
+	done
+
+	logger -t sbe1v1k-ethernet-leds "port LED maps unavailable"
+	return 1
+}

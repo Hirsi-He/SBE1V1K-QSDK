@@ -1,0 +1,182 @@
+#!/bin/sh
+# SBE1V1K WiFi apply backend.
+# Config: /etc/sbe1v1k/wifi.conf on the persistent ext4 partition p35.
+# Modes:
+#   UNIFY=1 MLO=1 -> one AP MLD (2.4+5G+6G), unified SSID/key
+#   UNIFY=1 MLO=0 -> same SSID/key on three independent BSSes (no MLD)
+#   UNIFY=0       -> three independent SSIDs (per-band config), no MLD
+# Both unified and per-band settings are always kept in the file so switching
+# modes never loses data; only the active set is applied to UCI.
+CONF_DIR=/etc/sbe1v1k
+CONF=$CONF_DIR/wifi.conf
+PART=/dev/mmcblk0p35
+LOG=/tmp/sbe1v1k-wifi-apply.log
+
+log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
+
+mount_conf() {
+	grep -q " $CONF_DIR " /proc/mounts && return 0
+	mkdir -p "$CONF_DIR"
+	[ -b "$PART" ] || return 1
+	mount -t ext4 "$PART" "$CONF_DIR" 2>/dev/null || return 1
+	return 0
+}
+
+mount_conf || log "WARN: persistent config partition not mounted"
+[ -f "$CONF" ] && . "$CONF"
+
+: ${UNIFY:=0}
+: ${MLO:=0}
+: ${SSID:=OpenWrt}
+: ${KEY:=0123456789}
+: ${ENC:=sae}
+: ${ENC_2G:=$ENC}; : ${ENC_5G:=$ENC}; : ${ENC_6G:=$ENC}
+: ${BW_2G:=EHT20}; : ${BW_5G:=EHT160}; : ${BW_6G:=EHT80}
+: ${CH_2G:=6};     : ${CH_5G:=36};     : ${CH_6G:=49}
+: ${EN_2G:=1};     : ${EN_5G:=1};     : ${EN_6G:=0}
+: ${LEGACY:=0};    : ${LEGACY_SSID:=OpenWrt-Legacy}; : ${LEGACY_KEY:=$KEY}
+: ${SSID_2G:=OpenWrt}; : ${KEY_2G:=$KEY}
+: ${SSID_5G:=OpenWrt-5G}; : ${KEY_5G:=$KEY}
+: ${SSID_6G:=OpenWrt-6G}; : ${KEY_6G:=$KEY}
+
+[ "$UNIFY" = "1" ] || MLO=0
+[ "$MLO" = "1" ] && ENC=sae
+
+set_iface() {
+	# $1 idx, $2 ssid, $3 key, $4 mld, $5 enabled, $6 enc
+	local enc="$6"
+	[ -n "$enc" ] || enc=sae
+	uci -q set wireless.default_radio0_band$1.ssid="$2"
+	uci -q set wireless.default_radio0_band$1.encryption="$enc"
+	uci -q set wireless.default_radio0_band$1.key="$3"
+	case "$enc" in
+		sae) uci -q set wireless.default_radio0_band$1.sae_pwe='1'; uci -q set wireless.default_radio0_band$1.ieee80211w='2' ;;
+		sae-mixed) uci -q set wireless.default_radio0_band$1.sae_pwe='1'; uci -q set wireless.default_radio0_band$1.ieee80211w='1' ;;
+		owe) uci -q delete wireless.default_radio0_band$1.sae_pwe 2>/dev/null; uci -q set wireless.default_radio0_band$1.ieee80211w='2'; uci -q delete wireless.default_radio0_band$1.key 2>/dev/null ;;
+		none) uci -q delete wireless.default_radio0_band$1.sae_pwe 2>/dev/null; uci -q set wireless.default_radio0_band$1.ieee80211w='0'; uci -q delete wireless.default_radio0_band$1.key 2>/dev/null ;;
+		*) uci -q delete wireless.default_radio0_band$1.sae_pwe 2>/dev/null; uci -q set wireless.default_radio0_band$1.ieee80211w='0' ;;
+	esac
+	uci -q set wireless.default_radio0_band$1.iw_qos_map_set='-'
+	uci -q set wireless.default_radio0_band$1.enable_scs='0'
+	uci -q set wireless.default_radio0_band$1.enable_mscs='0'
+	uci -q set wireless.default_radio0_band$1.htmode="$(uci -q get wireless.radio0_band$1.htmode)"
+	uci -q set wireless.default_radio0_band$1.disabled="$([ "$5" = "1" ] && echo 0 || echo 1)"
+	if [ -n "$4" ]; then
+		uci -q set wireless.default_radio0_band$1.mld="$4"
+	else
+		uci -q delete wireless.default_radio0_band$1.mld 2>/dev/null
+	fi
+}
+
+gen() {
+	wifi config >/dev/null 2>&1
+	if ! uci -q get wireless.radio0_band0 >/dev/null 2>&1; then
+		log "ERR: radio0_band* sections missing"
+		return 1
+	fi
+
+	for i in 0 1 2; do
+		d=0
+		case $i in
+			0) [ "$EN_2G" = "1" ] || d=1 ;;
+			1) [ "$EN_5G" = "1" ] || d=1 ;;
+			2) [ "$EN_6G" = "1" ] || d=1 ;;
+		esac
+		uci -q set wireless.radio0_band$i.disabled="$d"
+	done
+	uci -q set wireless.radio0_band0.htmode="$BW_2G"
+	uci -q set wireless.radio0_band0.channel="$CH_2G"
+	uci -q set wireless.radio0_band1.htmode="$BW_5G"
+	uci -q set wireless.radio0_band1.channel="$CH_5G"
+	uci -q set wireless.radio0_band2.htmode="$BW_6G"
+	uci -q set wireless.radio0_band2.channel="$CH_6G"
+
+	if [ "$UNIFY" = "1" ]; then
+		if [ "$MLO" = "1" ]; then
+			log "MODE=unified+MLO ssid=$SSID"
+			uci -q delete wireless.mld0
+			uci -q set wireless.mld0=wifi-mld
+			uci -q set wireless.mld0.ssid="$SSID"
+			uci -q set wireless.mld0.encryption="$ENC"
+			uci -q set wireless.mld0.key="$KEY"
+			uci -q set wireless.mld0.sae_pwe='1'
+			mld=mld0
+		else
+			log "MODE=unified ssid=$SSID"
+			uci -q delete wireless.mld0
+			mld=
+		fi
+		uci -q set wireless.radio0_band0.enable_link_id='1'
+		uci -q set wireless.radio0_band1.enable_link_id='1'
+		uci -q set wireless.radio0_band2.enable_link_id='1'
+		set_iface 0 "$SSID" "$KEY" "$mld" "$EN_2G" "$ENC"
+		set_iface 1 "$SSID" "$KEY" "$mld" "$EN_5G" "$ENC"
+		set_iface 2 "$SSID" "$KEY" "$mld" "$EN_6G" "$ENC"
+	else
+		log "MODE=separate 2g=$SSID_2G 5g=$SSID_5G 6g=$SSID_6G"
+		uci -q delete wireless.mld0
+		uci -q delete wireless.radio0_band0.enable_link_id
+		uci -q delete wireless.radio0_band1.enable_link_id
+		uci -q delete wireless.radio0_band2.enable_link_id
+		set_iface 0 "$SSID_2G" "$KEY_2G" "" "$EN_2G" "$ENC_2G"
+		set_iface 1 "$SSID_5G" "$KEY_5G" "" "$EN_5G" "$ENC_5G"
+		set_iface 2 "$SSID_6G" "$KEY_6G" "" "$EN_6G" "$ENC_6G"
+	fi
+	# 多频合一时自动提供同名/同密码的 WPA2 兼容 BSS（2.4G+5G），
+	# 供老手机和智能家居使用；聚合网络对用户仍然只有一个 WiFi 名字。
+	if [ "$UNIFY" = "1" ] && [ "$ENC" = "sae" ]; then
+		LEGACY_SSID="$SSID"
+		[ -n "$LEGACY_KEY" ] || LEGACY_KEY="$KEY"
+		for pair in "2g:radio0_band0" "5g:radio0_band1"; do
+			lg=${pair%%:*}; dev=${pair##*:}
+			uci -q set wireless.legacy$lg=wifi-iface
+			uci -q set wireless.legacy$lg.device="$dev"
+			uci -q set wireless.legacy$lg.mode=ap
+			uci -q set wireless.legacy$lg.ssid="$LEGACY_SSID"
+			uci -q set wireless.legacy$lg.encryption=psk2
+			uci -q set wireless.legacy$lg.key="$LEGACY_KEY"
+			uci -q set wireless.legacy$lg.disable_11be=1
+			uci -q set wireless.legacy$lg.network=lan
+			uci -q set wireless.legacy$lg.disabled=0
+		done
+		uci -q delete wireless.legacy 2>/dev/null
+	else
+		uci -q delete wireless.legacy2g 2>/dev/null
+		uci -q delete wireless.legacy5g 2>/dev/null
+		uci -q delete wireless.legacy 2>/dev/null
+	fi
+	uci -q commit wireless
+	return 0
+}
+
+case "$1" in
+	gen)
+		gen || exit 1
+		;;
+	apply)
+		: > "$LOG"
+		log "apply start"
+		gen || exit 1
+		timeout 40 wifi down >/dev/null 2>&1
+		sleep 2
+		timeout 150 wifi up >/dev/null 2>&1
+		sleep 2
+		# 状态页按频段显示 MLD 各链路 BSSID
+		iw dev phy00-mld0 info 2>/dev/null | awk '
+			/link [0-9]+:/ { idx=$2; gsub(":", "", idx) }
+			/addr / { if (idx != "") { print idx "=" $2; idx="" } else if (!m) { print "m=" $2; m=1 } }
+		' > /tmp/sbe1v1k-mld-links 2>/dev/null
+		ip link set br-lan up 2>/dev/null
+		if ! ip -4 addr show br-lan 2>/dev/null | grep -q '192.168.10.1'; then
+			ip addr add 192.168.10.1/24 dev br-lan 2>/dev/null
+		fi
+		timeout 15 ifup lan 2>/dev/null
+		sleep 1
+		ethtool -K br-lan tx off 2>/dev/null
+		log "apply done"
+		;;
+	*)
+		echo "usage: $0 gen|apply" >&2
+		exit 1
+		;;
+esac

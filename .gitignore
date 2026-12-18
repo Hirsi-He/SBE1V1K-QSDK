@@ -1,0 +1,14 @@
+*.log
+out/
+dl/
+tmp/
+__pycache__/
+*.pyc
+.config
+.config.old
+*.bin
+*.itb
+*.fit
+*.squashfs
+*.ko
+*.exe

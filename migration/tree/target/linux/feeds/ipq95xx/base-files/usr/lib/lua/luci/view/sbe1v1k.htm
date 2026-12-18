@@ -1,0 +1,315 @@
+<%+header%>
+<%
+local fs = require "nixio.fs"
+local uci = require "luci.model.uci".cursor()
+local sys = require "luci.sys"
+local http = require "luci.http"
+local t = {}
+local d = fs.readfile("/etc/sbe1v1k/wifi.conf")
+if d then for k, v in d:gmatch("([%w_]+)=(.-)\n") do t[k] = v end end
+local function v(k, def) return t[k] ~= nil and t[k] ~= "" and t[k] or def end
+-- 密码框回显：wifi.conf 没有记录时，从当前 wireless 配置里取（仍以 * 显示）
+local function ukey(k, band)
+	local val = t[k]
+	if val ~= nil and val ~= "" then return val end
+	return uci:get("wireless", "default_radio0_band" .. band, "key") or ""
+end
+local unify = (t.UNIFY == "1")
+local mlo = (t.MLO == "1") and unify
+local en2 = (t.EN_2G ~= "0")
+local en5 = (t.EN_5G ~= "0")
+local en6 = (t.EN_6G == "1")
+local saved = http.formvalue("saved")
+local err = http.formvalue("err")
+local function bwsel(name, cur, opts)
+	local common = {bw_2g={EHT20=true}, bw_5g={EHT160=true}, bw_6g={EHT80=true}}
+	local s = '<select class="cbi-input-select" name="' .. name .. '">'
+	for _, x in ipairs(opts) do
+		local lab = x
+		if common[name] and common[name][x] then lab = x .. '（常用）' end
+		s = s .. '<option value="' .. x .. '"' .. (cur == x and ' selected="selected"' or '') .. '>' .. lab .. '</option>'
+	end
+	return s .. '</select>'
+end
+local function encsel(name, cur, id)
+	local opts = {
+		{"none", "无加密"}, {"psk", "WPA-PSK"}, {"psk2", "WPA2-PSK"},
+		{"psk-mixed", "WPA/WPA2 混合"}, {"sae", "WPA3-SAE"},
+		{"sae-mixed", "WPA2/WPA3 混合"}, {"owe", "OWE（无密码）"}
+	}
+	local s = '<select class="cbi-input-select" name="' .. name .. '"' .. (id and (' id="' .. id .. '"') or '') .. '>'
+	for _, o in ipairs(opts) do
+		s = s .. '<option value="' .. o[1] .. '"' .. (cur == o[1] and ' selected="selected"' or '') .. '>' .. o[2] .. '</option>'
+	end
+	return s .. '</select>'
+end
+local AUTH_TIP = "认证类型兼容性：&#10;无加密：任何设备，不安全&#10;WPA-PSK：仅很老的 WPA1 设备&#10;WPA2-PSK：WiFi4/5/6 主流设备，兼容性最好&#10;WPA/WPA2 混合：WPA1 老设备 + WPA2 设备&#10;WPA3-SAE：WiFi6/7 设备，MLO 必需；老设备不支持&#10;WPA2/WPA3 混合：WPA2 老设备 + WPA3 新设备（推荐）&#10;OWE：支持 OWE 的 Android 10+ 设备（无密码加密）"
+local CH_TIP = "信道/带宽说明：&#10;2.4G 常用 1/6/11（互不重叠）&#10;5G 常用 36/149；52-144 为 DFS，雷达检测可能延迟启动&#10;6G 常用 PSC 5/21/37/53…&#10;带宽越宽速度越快，但抗干扰越差；5G 160MHz 通常配 36 信道"
+local function chsel(name, cur, band)
+	local list = {}
+	local common, dfs = {}, {}
+	if band == "2g" then
+		for c = 1, 11 do list[#list+1] = c end
+		common = {[1]=true,[6]=true,[11]=true}
+	elseif band == "5g" then
+		for _, c in ipairs({36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,144,149,153,157,161,165}) do list[#list+1] = c end
+		common = {[36]=true,[149]=true}
+		dfs = {[52]=true,[56]=true,[60]=true,[64]=true,[100]=true,[104]=true,[108]=true,[112]=true,[116]=true,[120]=true,[124]=true,[128]=true,[132]=true,[136]=true,[140]=true,[144]=true}
+	else
+		for c = 1, 233, 4 do list[#list+1] = c end
+		common = {[5]=true,[21]=true,[37]=true,[53]=true,[69]=true,[85]=true,[101]=true,[117]=true,[133]=true,[149]=true,[165]=true,[181]=true,[197]=true,[213]=true,[229]=true}
+	end
+	local s = '<select class="cbi-input-select" name="' .. name .. '">'
+	local found = false
+	for _, c in ipairs(list) do if tostring(c) == tostring(cur) then found = true end end
+	if not found and cur ~= nil and cur ~= "" then
+		s = s .. '<option value="' .. cur .. '" selected="selected">' .. cur .. '（当前）</option>'
+	end
+	for _, c in ipairs(list) do
+		local lab = tostring(c)
+		if common[c] then lab = lab .. '（常用）'
+		elseif dfs[c] then lab = lab .. '（DFS）' end
+		s = s .. '<option value="' .. c .. '"' .. (tostring(cur) == tostring(c) and ' selected="selected"' or '') .. '>' .. lab .. '</option>'
+	end
+	return s .. '</select>'
+end
+%>
+<style>
+.sbe-wrap{--p:#2563eb;--p2:#1d4ed8;--bd:#e6e9f0;--tx:#111827;--muted:#6b7280;--card:#fff;width:100%;margin:0;color:var(--tx)}
+.sbe-hero{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:4px 0 16px}
+.sbe-hero h1{font-size:22px;font-weight:700;margin:0;letter-spacing:-.2px}
+.sbe-hero p{margin:4px 0 0;color:var(--muted);font-size:13px}
+.sbe-pill{background:#eaf1ff;color:var(--p);border:1px solid #cddcff;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:600;white-space:nowrap}
+.sbe-card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:20px;margin:14px 0;box-shadow:0 1px 2px rgba(16,24,40,.05)}
+.sbe-card h3{font-size:15px;font-weight:700;margin:0 0 16px;display:flex;align-items:center;gap:8px}
+.sbe-badge{background:#eef2f7;color:#475467;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600}
+.sbe-mode{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.sbe-wrap label{margin:0;line-height:1.35}
+.sbe-mode-label{display:block;font-size:13px;font-weight:600;margin:0 0 8px}
+.sbe-seg{display:inline-flex;align-items:center;background:#eef2f7;border-radius:12px;padding:3px;gap:2px}
+.sbe-seg label{position:relative;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:36px;min-width:64px;margin:0;padding:0 22px;border-radius:10px;cursor:pointer;font-size:13px;line-height:1;color:#475467;transition:.15s;user-select:none}
+.sbe-seg input{position:absolute;opacity:0;pointer-events:none}
+.sbe-seg label:has(input:checked){background:#fff;color:var(--p);font-weight:700;box-shadow:0 1px 4px rgba(16,24,40,.14)}
+.sbe-note{color:var(--muted);font-size:12px;line-height:1.55;margin:8px 0 0}
+.sbe-compat{background:#f7f9fc;border:1px dashed var(--bd);border-radius:12px;padding:12px 14px;color:#475467;font-size:12px;line-height:1.6;margin-top:16px}
+.sbe-chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-start}
+.sbe-chip label{position:relative;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:34px;min-width:84px;margin:0;padding:0 18px;border:1px solid var(--bd);background:#fbfcfe;border-radius:999px;font-size:13px;line-height:1;color:#475467;cursor:pointer;text-align:center;transition:.15s;user-select:none}
+.sbe-chip input{position:absolute;opacity:0;pointer-events:none}
+.sbe-chip label:has(input:checked){border-color:var(--p);background:#eaf1ff;color:var(--p);font-weight:600}
+.sbe-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px}
+.sbe-grid-3{grid-template-columns:repeat(3,minmax(0,1fr));align-items:end}
+.sbe-grid-3>.sbe-item{justify-content:flex-end}
+.sbe-grid-3>.sbe-item>label{min-height:1.5em}
+.sbe-item{display:flex;flex-direction:column;gap:7px;min-width:0}
+.sbe-item>label{display:flex;align-items:center;margin:0;font-size:13px;color:#475467;font-weight:600;line-height:1.4}
+.sbe-item input[type=text],.sbe-item input[type=password],.sbe-item select{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--bd);border-radius:10px;background:#fbfcfe;font-size:14px;color:var(--tx);outline:none;transition:.15s}
+.sbe-item input[type=text]:focus,.sbe-item input[type=password]:focus,.sbe-item select:focus{border-color:var(--p);background:#fff;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+.sbe-pw{display:flex;gap:8px;align-items:center}
+.sbe-pw input{flex:1;min-width:0}
+.sbe-duo{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.sbe-eye{background:#f1f5f9;border:1px solid var(--bd);border-radius:9px;cursor:pointer;font-size:15px;line-height:1;padding:9px 11px;color:#475467;transition:.15s}
+.sbe-eye:hover{background:#eaf1ff;border-color:#cddcff}
+.sbe-info{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:#c7d2fe;color:#3730a3;font-size:11px;font-weight:800;font-style:normal;margin-left:6px;cursor:help;position:relative;flex:0 0 auto}
+.sbe-info:hover{background:#a5b4fc}
+.sbe-info:hover::after{content:attr(data-tip);position:absolute;left:22px;top:-8px;z-index:30;background:#1f2937;color:#fff;padding:10px 13px;border-radius:10px;white-space:pre-line;width:310px;font-size:12px;font-weight:400;line-height:1.6;box-shadow:0 10px 24px rgba(0,0,0,.25)}
+.sbe-subtitle{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:20px 0 12px}
+.sbe-bandcards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.sbe-bandcard{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:18px;box-shadow:0 1px 2px rgba(16,24,40,.05);border-top:3px solid var(--p)}
+.sbe-bandcard.b2{border-top-color:#10b981}
+.sbe-bandcard.b5{border-top-color:#2563eb}
+.sbe-bandcard.b6{border-top-color:#8b5cf6}
+.sbe-bandcard h4{font-size:14px;font-weight:700;margin:0 0 14px;display:flex;align-items:center;gap:8px}
+.sbe-bandcard h4 .dot{width:9px;height:9px;border-radius:50%;background:#10b981;display:inline-block}
+.sbe-bandcard.b5 h4 .dot{background:#2563eb}
+.sbe-bandcard.b6 h4 .dot{background:#8b5cf6}
+.sbe-bandcard .sbe-grid{grid-template-columns:1fr;gap:13px}
+.sbe-actions{display:flex;justify-content:flex-end;margin:18px 0 6px}
+.sbe-save{display:inline-flex;align-items:center;justify-content:center;min-height:44px;background:var(--p);color:#fff;border:0;border-radius:12px;padding:0 28px;font-size:14px;font-weight:700;line-height:1;cursor:pointer;box-shadow:0 6px 16px rgba(37,99,235,.28);transition:.15s}
+.sbe-save:hover{background:var(--p2);transform:translateY(-1px)}
+.sbe-status h3{margin-top:0}
+.sbe-bands{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:8px}
+.sbe-band{background:#fbfcfe;border:1px solid var(--bd);border-radius:13px;padding:14px 16px;font-size:13px;line-height:1.7;color:#475467;text-align:center}
+.sbe-band .sbe-band-title{font-size:14px;margin-bottom:4px;text-align:center}
+.sbe-band b{color:var(--p)}
+.sbe-status h3{font-size:15px;margin:20px 0 12px}
+.sbe-status .table{width:100%;border-collapse:collapse;font-size:13px}
+.sbe-status .table th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:10px 12px;border-bottom:1px solid var(--bd)}
+.sbe-status .table td{padding:11px 12px;border-bottom:1px solid #f0f2f6;color:#344054}
+.sbe-status .table tr:hover td{background:#f9fafc}
+.alert-message{margin:12px 0}
+@media (max-width:900px){
+	.sbe-mode,.sbe-grid,.sbe-grid-3,.sbe-bandcards,.sbe-bands{grid-template-columns:1fr}
+}
+</style>
+
+<div class="sbe-wrap">
+	<div class="sbe-hero">
+		<div>
+			<h1>无线设置</h1>
+			<p>WiFi 7 · 多频合一 · MLO · 兼容老设备</p>
+		</div>
+		<span class="sbe-pill">WiFi 7</span>
+	</div>
+
+	<% if saved then %>
+	<div class="alert-message success">已保存，正在应用（约 30–60 秒断网）。完成后刷新本页。</div>
+	<% elseif err then %>
+	<div class="alert-message warning">保存失败：<% if err == "key" then %>请填写 SSID 和至少 8 位密码（统一模式填统一密码；分开模式填 2.4G/5G/6G 密码）。<% elseif err == "dup" then %>分开模式下 2.4G/5G/6G 的 WiFi 名称不能相同（大小写不敏感）。<% elseif err == "write" then %>写入持久分区失败。<%; else %>参数错误。<%; end %></div>
+	<% end %>
+
+	<form method="post" action="<%=luci.dispatcher.build_url('admin/network/sbe1v1k/apply')%>" onsubmit="return sbeValidate()">
+
+	<div class="sbe-card">
+		<h3>网络模式</h3>
+		<div class="sbe-mode">
+			<div>
+				<label class="sbe-mode-label">Wi-Fi 多频合一</label>
+				<div class="sbe-seg">
+					<label><input type="radio" name="unify" value="1"<% if unify then %> checked="checked"<% end %> onchange="sbeToggle()" />开</label>
+					<label><input type="radio" name="unify" value="0"<% if not unify then %> checked="checked"<% end %> onchange="sbeToggle()" />关</label>
+				</div>
+				<p class="sbe-note">开启后 2.4G/5G/6G 使用同一 SSID/密码（一个 WiFi 7 网络）；关闭则三个频段各自独立配置。</p>
+			</div>
+			<div id="sbe_mlo_row">
+				<label class="sbe-mode-label">MLO 多链路</label>
+				<div class="sbe-seg">
+					<label><input type="radio" name="mlo" value="1"<% if mlo then %> checked="checked"<% end %> />开</label>
+					<label><input type="radio" name="mlo" value="0"<% if not mlo then %> checked="checked"<% end %> />关</label>
+				</div>
+				<p class="sbe-note">开启后同一设备可同时使用多个频段（WiFi 7 MLO），需要多频合一开启。</p>
+			</div>
+		</div>
+
+		<div style="margin-top:20px">
+			<label class="sbe-mode-label">频段启用</label>
+			<div class="sbe-chips sbe-chip">
+				<label><input type="checkbox" name="en_2g" value="1"<% if en2 then %> checked="checked"<% end %> /><span>2.4G</span></label>
+				<label><input type="checkbox" name="en_5g" value="1"<% if en5 then %> checked="checked"<% end %> /><span>5G</span></label>
+				<label><input type="checkbox" name="en_6g" value="1"<% if en6 then %> checked="checked"<% end %> /><span>6G</span></label>
+			</div>
+		</div>
+
+		<div class="sbe-compat">多频合一时会自动在 2.4G/5G 广播同名的 WPA2 兼容 BSS（同一 SSID/密码），老手机和智能家居可直接连 <b><%=pcdata(v("SSID","OpenWrt"))%></b>；WiFi 7 的 SAE+MLO 主网络不受影响。个别手机扫描时可能短暂显示两个同名条目，属兼容机制的缓存现象。</div>
+	</div>
+
+	<div id="sbe_unify_grp">
+		<div class="sbe-card">
+			<h3>统一配置 <span class="sbe-badge">多频合一</span></h3>
+			<div class="sbe-grid">
+				<div class="sbe-item"><label>无线名称</label><input type="text" name="ssid" value="<%=pcdata(v("SSID","OpenWrt"))%>" /></div>
+				<div class="sbe-item"><label>无线密码</label><div class="sbe-pw"><input type="password" id="sbe_key" name="key" value="<%=pcdata(ukey("KEY", 0))%>" placeholder="留空保持不变" autocomplete="new-password" /><button type="button" class="sbe-eye" title="显示密码" onclick="sbeEye('sbe_key')">&#128065;</button></div></div>
+				<div class="sbe-item"><label>认证类型 <span class="sbe-info" data-tip="<%=AUTH_TIP%>">!</span></label><%=encsel("enc", v("ENC","sae"), "sbe_enc")%></div>
+			</div>
+			<div class="sbe-subtitle">频段设置</div>
+			<div class="sbe-grid sbe-grid-3">
+				<div class="sbe-item"><label>2.4G 带宽 / 信道 <span class="sbe-info" data-tip="<%=CH_TIP%>">!</span></label><div class="sbe-duo"><%=bwsel("bw_2g", v("BW_2G","EHT20"), {"EHT20","EHT40"})%><%=chsel("ch_2g", v("CH_2G","6"), "2g")%></div></div>
+				<div class="sbe-item"><label>5G 带宽 / 信道 <span class="sbe-info" data-tip="<%=CH_TIP%>">!</span></label><div class="sbe-duo"><%=bwsel("bw_5g", v("BW_5G","EHT160"), {"EHT20","EHT40","EHT80","EHT160"})%><%=chsel("ch_5g", v("CH_5G","36"), "5g")%></div></div>
+				<div class="sbe-item"><label>6G 带宽 / 信道 <span class="sbe-info" data-tip="<%=CH_TIP%>">!</span></label><div class="sbe-duo"><%=bwsel("bw_6g", v("BW_6G","EHT80"), {"EHT20","EHT40","EHT80","EHT160"})%><%=chsel("ch_6g", v("CH_6G","49"), "6g")%></div></div>
+			</div>
+		</div>
+	</div>
+
+	<div id="sbe_sep_grp" style="display:none">
+		<div class="sbe-bandcards">
+			<div class="sbe-bandcard b2">
+				<h4><span class="dot"></span>2.4G 无线设置</h4>
+				<div class="sbe-grid">
+					<div class="sbe-item"><label>无线名称</label><input type="text" name="ssid_2g" value="<%=pcdata(v("SSID_2G","OpenWrt"))%>" /></div>
+					<div class="sbe-item"><label>无线密码</label><div class="sbe-pw"><input type="password" id="sbe_key2" name="key_2g" value="<%=pcdata(ukey("KEY_2G", 0))%>" placeholder="留空保持不变" autocomplete="new-password" /><button type="button" class="sbe-eye" title="显示密码" onclick="sbeEye('sbe_key2')">&#128065;</button></div></div>
+					<div class="sbe-item"><label>认证类型 <span class="sbe-info" data-tip="<%=AUTH_TIP%>">!</span></label><%=encsel("enc_2g", v("ENC_2G","psk2"))%></div>
+					<div class="sbe-item"><label>信道 / 带宽 <span class="sbe-info" data-tip="<%=CH_TIP%>">!</span></label><div class="sbe-duo"><%=chsel("ch_2g", v("CH_2G","6"), "2g")%><%=bwsel("bw_2g", v("BW_2G","EHT20"), {"EHT20","EHT40"})%></div></div>
+				</div>
+			</div>
+			<div class="sbe-bandcard b5">
+				<h4><span class="dot"></span>5G 无线设置</h4>
+				<div class="sbe-grid">
+					<div class="sbe-item"><label>无线名称</label><input type="text" name="ssid_5g" value="<%=pcdata(v("SSID_5G","OpenWrt-5G"))%>" /></div>
+					<div class="sbe-item"><label>无线密码</label><div class="sbe-pw"><input type="password" id="sbe_key5" name="key_5g" value="<%=pcdata(ukey("KEY_5G", 1))%>" placeholder="留空保持不变" autocomplete="new-password" /><button type="button" class="sbe-eye" title="显示密码" onclick="sbeEye('sbe_key5')">&#128065;</button></div></div>
+					<div class="sbe-item"><label>认证类型 <span class="sbe-info" data-tip="<%=AUTH_TIP%>">!</span></label><%=encsel("enc_5g", v("ENC_5G","psk2"))%></div>
+					<div class="sbe-item"><label>信道 / 带宽 <span class="sbe-info" data-tip="<%=CH_TIP%>">!</span></label><div class="sbe-duo"><%=chsel("ch_5g", v("CH_5G","36"), "5g")%><%=bwsel("bw_5g", v("BW_5G","EHT160"), {"EHT20","EHT40","EHT80","EHT160"})%></div></div>
+				</div>
+			</div>
+			<div class="sbe-bandcard b6">
+				<h4><span class="dot"></span>6G 无线设置</h4>
+				<div class="sbe-grid">
+					<div class="sbe-item"><label>无线名称</label><input type="text" name="ssid_6g" value="<%=pcdata(v("SSID_6G","OpenWrt-6G"))%>" /></div>
+					<div class="sbe-item"><label>无线密码</label><div class="sbe-pw"><input type="password" id="sbe_key6" name="key_6g" value="<%=pcdata(ukey("KEY_6G", 2))%>" placeholder="留空保持不变" autocomplete="new-password" /><button type="button" class="sbe-eye" title="显示密码" onclick="sbeEye('sbe_key6')">&#128065;</button></div></div>
+					<div class="sbe-item"><label>认证类型 <span class="sbe-info" data-tip="<%=AUTH_TIP%>">!</span></label><%=encsel("enc_6g", v("ENC_6G","psk2"))%></div>
+					<div class="sbe-item"><label>信道 / 带宽 <span class="sbe-info" data-tip="<%=CH_TIP%>">!</span></label><div class="sbe-duo"><%=chsel("ch_6g", v("CH_6G","49"), "6g")%><%=bwsel("bw_6g", v("BW_6G","EHT80"), {"EHT20","EHT40","EHT80","EHT160"})%></div></div>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="sbe-actions">
+		<button class="sbe-save" type="submit">保存并应用</button>
+	</div>
+	</form>
+
+	<div class="sbe-card sbe-status">
+<%
+write(sys.exec("/usr/sbin/sbe1v1k-wifi-status 2>/dev/null"))
+%>
+	</div>
+</div>
+
+<script type="text/javascript">
+function sbeSetDisabled(el, dis) {
+	if (!el) return;
+	var els = el.querySelectorAll('input,select');
+	for (var i = 0; i < els.length; i++) {
+		if (els[i].name == 'unify' || els[i].name == 'mlo') continue;
+		els[i].disabled = dis;
+	}
+}
+function sbeEye(id){var e=document.getElementById(id);if(!e)return;var show=(e.type=="password");e.type=show?"text":"password";var b=e.parentNode.querySelector(".sbe-eye");if(b){b.textContent=show?"\u{1F648}":"\u{1F441}";b.title=show?"\u9690\u85cf\u5bc6\u7801":"\u663e\u793a\u5bc6\u7801";}}
+function sbeToggle() {
+	var u = document.querySelector('input[name=unify]:checked');
+	var on = u && u.value == '1';
+	document.getElementById('sbe_unify_grp').style.display = on ? '' : 'none';
+	document.getElementById('sbe_sep_grp').style.display = on ? 'none' : '';
+	document.getElementById('sbe_mlo_row').style.display = on ? '' : 'none';
+	sbeSetDisabled(document.getElementById('sbe_unify_grp'), !on);
+	sbeSetDisabled(document.getElementById('sbe_sep_grp'), on);
+	var m = document.querySelector('input[name=mlo]:checked');
+	var mloOn = m && m.value == '1';
+	var enc = document.getElementById('sbe_enc');
+	if (enc) {
+		enc.disabled = on && mloOn;
+		if (on && mloOn) enc.value = 'sae';
+	}
+	if (!window.sbeInited) {
+		window.sbeInited = true;
+	} else if (!on) {
+		var mv = (document.querySelector('[name=ssid]') || {}).value || '';
+		var f2 = document.querySelector('[name=ssid_2g]');
+		var f5 = document.querySelector('[name=ssid_5g]');
+		var f6 = document.querySelector('[name=ssid_6g]');
+		if (f2) f2.value = mv;
+		if (f5) f5.value = mv + '-5G';
+		if (f6) f6.value = mv + '-6G';
+	}
+}
+function sbeValidate() {
+	var u = document.querySelector('input[name=unify]:checked');
+	if (!u || u.value == '1') return true;
+	var names = [];
+	var pairs = [['en_2g','ssid_2g'],['en_5g','ssid_5g'],['en_6g','ssid_6g']];
+	for (var i = 0; i < pairs.length; i++) {
+		var c = document.querySelector('[name=' + pairs[i][0] + ']');
+		if (c && c.checked) {
+			var e = document.querySelector('[name=' + pairs[i][1] + ']');
+			var v = ((e && e.value) || '').trim().toLowerCase();
+			if (names.indexOf(v) >= 0) {
+				alert('分开模式下 2.4G/5G/6G 的 WiFi 名称不能相同');
+				return false;
+			}
+			names.push(v);
+		}
+	}
+	return true;
+}
+sbeToggle();
+</script>
+
+<%+footer%>

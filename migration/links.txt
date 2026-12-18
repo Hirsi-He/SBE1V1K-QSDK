@@ -1,0 +1,7 @@
+target/linux/feeds/ipq95xx/base-files/etc/rc.d/S08sbe1v1k-fancontrol	../init.d/sbe1v1k-fancontrol
+target/linux/feeds/ipq95xx/base-files/etc/rc.d/S19wpad	../init.d/wpad
+target/linux/feeds/ipq95xx/base-files/etc/rc.d/S98sbe1v1k-health	../init.d/sbe1v1k-health
+target/linux/feeds/ipq95xx/base-files/etc/rc.d/S99sbe1v1k-defaults	../init.d/sbe1v1k-defaults
+target/linux/feeds/ipq95xx/base-files/etc/rc.d/S20sbe1v1k-ethernet-leds	../init.d/sbe1v1k-ethernet-leds
+target/linux/feeds/ipq95xx/base-files/etc/rc.d/S99sbe1v1k-wifi	../init.d/sbe1v1k-wifi
+target/linux/feeds/ipq95xx/base-files/etc/rc.d/S19sbe1v1k-led	../init.d/sbe1v1k-led

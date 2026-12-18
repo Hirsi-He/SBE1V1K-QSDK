@@ -1,0 +1,15 @@
+#!/bin/sh
+# 风扇状态（概览页用）：
+#   * 有测速信号（fan*_input）：输出 "1234 RPM"
+#   * 没有测速线：输出 "-"（表示无法测量；PWM 输出百分比在风扇配置页看）
+rpm=""
+for f in /sys/class/hwmon/hwmon*/fan1_input; do
+	[ -r "$f" ] || continue
+	v=$(cat "$f" 2>/dev/null)
+	[ -n "$v" ] && [ "$v" != "0" ] && rpm="$v" && break
+done
+if [ -n "$rpm" ]; then
+	printf '%s RPM' "$rpm"
+else
+	printf '%s' '-'
+fi

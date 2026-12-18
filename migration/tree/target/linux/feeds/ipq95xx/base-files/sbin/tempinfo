@@ -1,0 +1,15 @@
+#!/bin/sh
+# 概览页温度：与【风扇配置】页显示的“当前温度”保持一致
+#   * 优先用风扇守护进程算出的控制温度（CPU + 三路 WiFi 中的最高值）
+#   * 守护进程没起来时，回退到所有 tsens 的最高值
+j=/var/run/sbe1v1k-fancontrol.json
+if [ -r "$j" ]; then
+	t=$(grep -o '"temperature":[0-9]*' "$j" 2>/dev/null | head -1 | cut -d: -f2)
+	case "$t" in
+		''|*[!0-9]*) ;;
+		*) printf '%s \xc2\xb0C' "$t"; exit 0 ;;
+	esac
+fi
+m=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)
+[ -n "$m" ] || { printf '%s' '-'; exit 0; }
+printf '%d.%d \xc2\xb0C' $((m / 1000)) $((m % 1000 / 100))

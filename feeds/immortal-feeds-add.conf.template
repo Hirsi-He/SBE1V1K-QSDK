@@ -1,0 +1,16 @@
+# S3 阶段：追加到 QSDK buildroot（qsdk/ 即 openwrt_repo 工作树）的 feeds.conf.default 之后
+# 世代：ImmortalWrt openwrt-24.10 分支 = 与 QSDK 14.0（24.10-SNAPSHOT）同代 ABI（opkg+musl）
+src-git iwpackages https://github.com/immortalwrt/packages.git;openwrt-24.10
+src-git iwluci https://github.com/immortalwrt/luci.git;openwrt-24.10
+src-git routing https://git.openwrt.org/feed/routing.git;openwrt-24.10
+src-git telephony https://git.openwrt.org/feed/telephony.git;openwrt-24.10
+# iStore：沿用 ../SBE1V1K 的钉版方式（linkease/istore + 兼容 24.10 的 commit，届时钉 sha）
+src-git istore https://github.com/linkease/istore.git
+
+# ——共存纪律（S3 必须落实）——
+# 1) WiFi/无线栈一律用 QSDK 的 qca feeds（wlan-open/hostapd/qca-wifi），
+#    不 install iwpackages 中的 mac80211/hostapd/wpad 相关 kmod；如发生同名冲突，
+#    在 feeds install 阶段用 -p 优先级或剔除：
+#    ./scripts/feeds update -a && ./scripts/feeds install -a -p iwpackages ... 逐包白名单
+# 2) Argon 主题从 iwluci 取（或按 ../SBE1V1K 的固定 commit 拉取方式）
+# 3) luci-app-* 只装展示/应用层，网络后端保留 QSDK 侧配置

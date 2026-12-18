@@ -1,0 +1,19 @@
+#!/bin/sh
+# 概览页 CPU 温度：优先用风扇守护 JSON 里的 cpu 源（与风扇控制一致，
+# 取所有非 WiFi tsens 的最高值并截断到整数）；否则回退到 thermal_zone 最高值。
+j=/var/run/sbe1v1k-fancontrol.json
+if [ -r "$j" ]; then
+	t=$(grep -o '"id":"cpu","temperature":[0-9]*' "$j" 2>/dev/null | head -1 | sed 's/.*://')
+	case "$t" in
+		''|*[!0-9]*) ;;
+		*) printf '%s \xc2\xb0C' "$t"; exit 0 ;;
+	esac
+fi
+m=$(for z in /sys/class/thermal/thermal_zone*; do
+	[ -r "$z/temp" ] || continue
+	type=$(cat "$z/type" 2>/dev/null)
+	case "$type" in *ath12k*|*wifi*|*wlan*|*qcn*) continue ;; esac
+	cat "$z/temp" 2>/dev/null
+done | sort -n | tail -1)
+[ -n "$m" ] || { printf '%s' '-'; exit 0; }
+printf '%d.%d \xc2\xb0C' $((m / 1000)) $((m % 1000 / 100))

@@ -1,0 +1,11 @@
+{
+	"admin/network/wireless": {
+		"title": "无线",
+		"order": 15,
+		"action": { "type": "template", "path": "sbe1v1k" },
+		"depends": {
+			"acl": [ "luci-mod-network-config" ],
+			"uci": { "wireless": { "@wifi-device": true } }
+		}
+	}
+}

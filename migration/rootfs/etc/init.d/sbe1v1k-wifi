@@ -1,0 +1,167 @@
+#!/bin/sh /etc/rc.common
+# SBE1V1K 2G/5G/6G AP 启动
+#
+# 2026-12-03：WSI OF-graph 补上后，ath12k 把三个射频合并成一个 MLD wiphy
+# （/sys/class/ieee80211 只有一个 phy，原厂 iw 显示 Idx 0=2.4G/1=5G/2=6G）。
+# QCA 的 mac80211.sh 会自动生成 12 字符的 wifi-device 段
+# radio0_band0/1/2（带 option radio 0/1/2），这里把它们配置成
+# 一个 WiFi 7 AP MLD（2.4+5G+6G 三 link，SAE）。
+# 若内核没有合并（旧镜像/单 wiphy），回退到原来的 radio0/1/2 三 AP。
+START=99
+
+wait_6g_ready() {
+	i=0
+	while [ $i -lt 60 ]; do
+		dmesg 2>/dev/null | grep -q \
+			'ath12k_wifi7_pci 0002:01:00.0: Enable pdev telemetry stats' && break
+		sleep 2; i=$((i+1))
+	done
+	echo "S99wifi: 6g ready wait=$i" > /dev/ttyMSM0 2>/dev/null
+}
+
+setup_mld() {
+	# radio0_band0/1/2 是 QCA shell 为多射频 wiphy 自动生成的段。
+	uci -q set wireless.radio0_band0.disabled='0'
+	uci -q set wireless.radio0_band1.disabled='0'
+	uci -q set wireless.radio0_band2.disabled='0'
+	uci -q set wireless.radio0_band0.htmode='EHT20'
+	uci -q set wireless.radio0_band0.channel='6'
+	uci -q set wireless.radio0_band1.htmode='EHT160'
+	uci -q set wireless.radio0_band1.channel='36'
+	uci -q set wireless.radio0_band2.htmode='EHT80'
+	uci -q set wireless.radio0_band2.channel='49'
+	for i in 0 1 2; do
+		uci -q set wireless.default_radio0_band$i.disabled='0'
+		uci -q set wireless.default_radio0_band$i.ssid='OpenWrt-7'
+		uci -q set wireless.default_radio0_band$i.encryption='sae'
+		uci -q set wireless.default_radio0_band$i.key='0123456789'
+		uci -q set wireless.default_radio0_band$i.sae_pwe='1'
+		uci -q set wireless.default_radio0_band$i.ieee80211w='2'
+		uci -q set wireless.default_radio0_band$i.mld='mld0'
+		uci -q set wireless.default_radio0_band$i.enable_link_id='1'
+		uci -q set wireless.default_radio0_band$i.iw_qos_map_set='-'
+		uci -q set wireless.default_radio0_band$i.enable_scs='0'
+		uci -q set wireless.default_radio0_band$i.enable_mscs='0'
+		uci -q set wireless.default_radio0_band$i.htmode="$(uci -q get wireless.radio0_band$i.htmode)"
+	done
+	uci -q delete wireless.mld0
+	uci -q set wireless.mld0=wifi-mld
+	uci -q set wireless.mld0.ssid='OpenWrt-7'
+	uci -q set wireless.mld0.encryption='sae'
+	uci -q set wireless.mld0.key='0123456789'
+	uci -q set wireless.mld0.sae_pwe='1'
+	uci -q commit wireless
+}
+
+setup_legacy() {
+	# 旧布局（每个射频一个 wiphy）：保留可用的 HE 配置。
+	uci -q set wireless.radio0.disabled='0'
+	uci -q set wireless.radio1.disabled='0'
+	uci -q set wireless.radio2.disabled='0'
+	uci -q set wireless.default_radio0.ssid='OpenWrt'
+	uci -q set wireless.default_radio1.ssid='OpenWrt-5G'
+	uci -q set wireless.default_radio2.ssid='OpenWrt-6G'
+	uci -q set wireless.default_radio0.iw_qos_map_set='-'
+	uci -q set wireless.default_radio1.iw_qos_map_set='-'
+	uci -q set wireless.default_radio2.iw_qos_map_set='-'
+	uci -q set wireless.radio0.htmode='HE20'
+	uci -q set wireless.radio1.htmode='HE160'
+	uci -q set wireless.radio1.channel='36'
+	uci -q set wireless.radio2.htmode='HE80'
+	uci -q set wireless.default_radio0.enable_scs='0'
+	uci -q set wireless.default_radio1.enable_scs='0'
+	uci -q set wireless.default_radio2.enable_scs='0'
+	uci -q set wireless.default_radio0.enable_mscs='0'
+	uci -q set wireless.default_radio1.enable_mscs='0'
+	uci -q set wireless.default_radio2.enable_mscs='0'
+	uci -q commit wireless
+}
+
+install_luci_redirect() {
+	# 原“无线”菜单的 JS view 重定向到统一的 WiFi 设置页；镜像里的
+	# /www 可能被 luci 包覆盖，所以每次启动从持久位置重新放一份。
+	[ -f /usr/share/sbe1v1k/wireless.js ] && \
+		cp -f /usr/share/sbe1v1k/wireless.js \
+			/www/luci-static/resources/view/network/wireless.js 2>/dev/null
+	[ -f /usr/share/sbe1v1k/60_wifi.js ] && \
+		cp -f /usr/share/sbe1v1k/60_wifi.js \
+			/www/luci-static/resources/view/status/include/60_wifi.js 2>/dev/null
+	# 概览页自定义 System 表（CPU 温度 / 最高温度 / 风扇）；LuCI/主题更新会覆盖 /www
+	[ -f /usr/share/sbe1v1k/10_system.js ] && \
+		cp -f /usr/share/sbe1v1k/10_system.js \
+			/www/luci-static/resources/view/status/include/10_system.js 2>/dev/null
+	# LuCI RPC getTempInfo（返回 CPU/最高温度/风扇）也可能被 LuCI 包更新覆盖
+	if [ -f /usr/share/sbe1v1k/luci.ucode ] && \
+	   ! cmp -s /usr/share/sbe1v1k/luci.ucode /usr/share/rpcd/ucode/luci; then
+		cp -f /usr/share/sbe1v1k/luci.ucode /usr/share/rpcd/ucode/luci
+		/etc/init.d/rpcd restart 2>/dev/null
+	fi
+}
+
+setup_uci() {
+	wifi config >/dev/null 2>&1
+	if uci -q get wireless.radio0_band0 >/dev/null 2>&1; then
+		echo "S99wifi: multi-radio wiphy -> AP MLD" > /dev/ttyMSM0 2>/dev/null
+		setup_mld
+	else
+		echo "S99wifi: legacy per-phy radios" > /dev/ttyMSM0 2>/dev/null
+		setup_legacy
+	fi
+}
+
+start() {
+	wait_6g_ready
+	wl_before=$(md5sum /etc/config/wireless 2>/dev/null | cut -d' ' -f1)
+	# 重新探测，确保 radio2/6G 已注册
+	wifi config >/dev/null 2>&1
+	# 优先用统一后端：读 /etc/sbe1v1k/wifi.conf（p35 持久分区），
+	# MLD/独立模式由 LuCI 页面写入；后端不可用时回退到内置逻辑。
+	if [ -x /usr/sbin/sbe1v1k-wifi-apply ] && /usr/sbin/sbe1v1k-wifi-apply gen; then
+		echo "S99wifi: config from /etc/sbe1v1k/wifi.conf" > /dev/ttyMSM0 2>/dev/null
+	else
+		echo "S99wifi: fallback built-in config" > /dev/ttyMSM0 2>/dev/null
+		setup_uci
+	fi
+	install_luci_redirect
+	/etc/init.d/wpad enabled || /etc/init.d/wpad enable
+	/etc/init.d/wpad running || /etc/init.d/wpad start
+	for i in 1 2 3 4 5; do
+		ubus list 2>/dev/null | grep -qx hostapd && break
+		sleep 1
+	done
+	# netifd 可能在 phy 就绪后已经把 WiFi 拉起来了；配置没变就不要再断一次
+	wl_after=$(md5sum /etc/config/wireless 2>/dev/null | cut -d' ' -f1)
+	upn=$(timeout 5 ubus call network.wireless status 2>/dev/null | grep -c '"up": true')
+	if [ "$wl_before" = "$wl_after" ] && [ "$upn" -ge 2 ]; then
+		echo "S99wifi: already up & config unchanged -> skip wifi up" > /dev/ttyMSM0 2>/dev/null
+	else
+		timeout 120 wifi up
+	fi
+
+
+	# 状态页按频段显示 MLD 各链路 BSSID（MLD 接口本身只有一个地址，
+	# 直接读 iwinfo 会在 2.4G/5G 两张卡里显示成同一个 BSSID）。
+	iw dev phy00-mld0 info 2>/dev/null | awk '
+		/link [0-9]+:/ { idx=$2; gsub(":", "", idx) }
+		/addr / { if (idx != "") { print idx "=" $2; idx="" } else if (!m) { print "m=" $2; m=1 } }
+	' > /tmp/sbe1v1k-mld-links 2>/dev/null
+	sleep 2
+	ip link set br-lan up 2>/dev/null
+	if ! ip -4 addr show br-lan 2>/dev/null | grep -q '192.168.10.1'; then
+		ip addr add 192.168.10.1/24 dev br-lan 2>/dev/null
+	fi
+	timeout 15 ifup lan 2>/dev/null
+	sleep 1
+	ethtool -K br-lan tx off 2>/dev/null
+	j=0
+	while [ $j -lt 10 ]; do
+		gw=$(ip -6 route show default dev eth1 2>/dev/null | sed -n 's/.*via \([^ ]*\).*/\1/p' | head -1)
+		[ -n "$gw" ] && break
+		sleep 1; j=$((j+1))
+	done
+	[ -n "$gw" ] && ip -6 route replace default via "$gw" dev eth1 metric 1024
+	n=$(timeout 5 ubus call network wireless status 2>/dev/null | grep -c '"up": true')
+	logger -t sbe1v1k-wifi "2G/5G/6G wifi up (up=$n)"
+}
+
+boot() { start; }

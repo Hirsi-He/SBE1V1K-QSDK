@@ -1,0 +1,25 @@
+#!/bin/sh
+# SBE1V1K 状态指示灯场景配置（LuCI：系统 → LED 配置）
+# 仅影响 sbe1v1k 状态灯（red/green/blue:status 三通道 RGB）；
+# 网口灯由 PHY/SSH 固化，不在此处配置。
+
+config led 'boot'
+	option enabled '1'
+	option color '#2060ff'
+	option action 'breathe'
+	option brightness '40'
+	option speed '1500'
+
+config led 'normal'
+	option enabled '1'
+	option color '#00c000'
+	option action 'solid'
+	option brightness '60'
+	option speed '2000'
+
+config led 'fault'
+	option enabled '1'
+	option color '#ff0000'
+	option action 'blink'
+	option brightness '100'
+	option speed '400'
