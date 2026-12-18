@@ -59,6 +59,7 @@ set_iface() {
 	uci -q set wireless.default_radio0_band$1.iw_qos_map_set='-'
 	uci -q set wireless.default_radio0_band$1.enable_scs='0'
 	uci -q set wireless.default_radio0_band$1.enable_mscs='0'
+	uci -q set wireless.default_radio0_band$1.ppe_vp='ds'
 	uci -q set wireless.default_radio0_band$1.htmode="$(uci -q get wireless.radio0_band$1.htmode)"
 	uci -q set wireless.default_radio0_band$1.disabled="$([ "$5" = "1" ] && echo 0 || echo 1)"
 	if [ -n "$4" ]; then
@@ -100,6 +101,7 @@ gen() {
 			uci -q set wireless.mld0.encryption="$ENC"
 			uci -q set wireless.mld0.key="$KEY"
 			uci -q set wireless.mld0.sae_pwe='1'
+			uci -q set wireless.mld0.ppe_vp='ds'
 			mld=mld0
 		else
 			log "MODE=unified ssid=$SSID"

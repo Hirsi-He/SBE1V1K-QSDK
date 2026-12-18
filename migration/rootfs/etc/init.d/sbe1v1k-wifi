@@ -42,6 +42,7 @@ setup_mld() {
 		uci -q set wireless.default_radio0_band$i.iw_qos_map_set='-'
 		uci -q set wireless.default_radio0_band$i.enable_scs='0'
 		uci -q set wireless.default_radio0_band$i.enable_mscs='0'
+		uci -q set wireless.default_radio0_band$i.ppe_vp='ds'
 		uci -q set wireless.default_radio0_band$i.htmode="$(uci -q get wireless.radio0_band$i.htmode)"
 	done
 	uci -q delete wireless.mld0
@@ -50,6 +51,7 @@ setup_mld() {
 	uci -q set wireless.mld0.encryption='sae'
 	uci -q set wireless.mld0.key='0123456789'
 	uci -q set wireless.mld0.sae_pwe='1'
+	uci -q set wireless.mld0.ppe_vp='ds'
 	uci -q commit wireless
 }
 
@@ -129,6 +131,15 @@ start() {
 		ubus list 2>/dev/null | grep -qx hostapd && break
 		sleep 1
 	done
+	# VAP 创建时 hostapd 会下发 ppe_vp=3；必须先有
+	# qca-wifi-nss-plugins 的 vp_cfg_update 回调，否则 VP 停在 passive。
+	# 运行中再用 iw 改 DS 不会建立 PPE→WiFi 的 TX 路径（实测 VP Tx=0）。
+	i=0
+	while [ $i -lt 30 ]; do
+		grep -q '^qca_wifi_nss_plugins ' /proc/modules && break
+		modprobe qca-wifi-nss-plugins 2>/dev/null
+		sleep 1; i=$((i+1))
+	done
 	# netifd 可能在 phy 就绪后已经把 WiFi 拉起来了；配置没变就不要再断一次
 	wl_after=$(md5sum /etc/config/wireless 2>/dev/null | cut -d' ' -f1)
 	upn=$(timeout 5 ubus call network.wireless status 2>/dev/null | grep -c '"up": true')
@@ -138,6 +149,18 @@ start() {
 		timeout 120 wifi up
 	fi
 
+	# 兜底：若 VAP 仍未以 DS 创建，插件已就绪，重建一次 wifi。
+	bad=0
+	for nd in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
+		t=$(iw dev "$nd" get_intf_offload type 2>/dev/null)
+		[ -n "$t" ] || continue
+		[ "$t" = "ds" ] || bad=1
+	done
+	if [ "$bad" = "1" ]; then
+		logger -t sbe1v1k-wifi "PPE VP not in DS, recreating wifi"
+		wifi down 2>/dev/null; sleep 2
+		timeout 120 wifi up
+	fi
 
 	# 状态页按频段显示 MLD 各链路 BSSID（MLD 接口本身只有一个地址，
 	# 直接读 iwinfo 会在 2.4G/5G 两张卡里显示成同一个 BSSID）。

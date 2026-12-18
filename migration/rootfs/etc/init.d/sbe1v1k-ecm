@@ -1,0 +1,67 @@
+#!/bin/sh /etc/rc.common
+# 高通 NSS ECM：把 NAT / 路由流转发到 PPE/SFE 硬件（IPQ9574 + QCN9274）
+#
+# v102：使用 PPE_SFE(5)。v101-B 已在 ath12k 侧关掉 fse 并加载
+# qca-wifi-nss-plugins，SFE 不会再让 WiFi 客户端“连上但无法上网”。
+# 保留 5（PPE 优先、SFE 兜底）；TCP 已经能走 PPE（见下面的窗口校验开关），
+# 但纯 PPE(3) 没有 SFE 兜底，异常流会掉到慢路径，不建议改。
+START=21
+
+PLUGIN=qca-wifi-nss-plugins
+
+set_ppe_tcp_window_check() {
+	# ECM 的 ecm_ppe_feature_check()：nf_conntrack_tcp_no_window_check 为 0 时
+	# 认为 PPE 不支持 TCP 窗口检查，直接跳过 TCP（ecm_ppe tcp_accelerated 恒为 0，
+	# 所有 TCP 回退 SFE）。置 1 后 TCP 才会交给 PPE。
+	# sysctl.d（S11）已经设置；这里再兜底一次，避免 sysctl 应用失败/顺序变化。
+	local f=/proc/sys/net/netfilter/nf_conntrack_tcp_no_window_check
+
+	[ -e "$f" ] || modprobe nf_conntrack 2>/dev/null
+	[ -e "$f" ] || return 0
+
+	echo 1 > "$f" 2>/dev/null
+	logger -t sbe1v1k-ecm "nf_conntrack_tcp_no_window_check=$(cat "$f" 2>/dev/null)" 2>/dev/null
+}
+
+load_plugin() {
+	# qca-wifi-nss-plugins 依赖 ecm 导出的
+	# ecm_classifier_wifi_callback_register/unregister。
+	# 开机时 kmodloader 可能抢在 ecm init 完成前加载它（Unknown symbol），
+	# 所以这里重试若干秒，直到 ecm 符号可用。
+	local i=0
+	while [ "$i" -lt 15 ]; do
+		if modprobe "$PLUGIN" 2>/dev/null; then
+			logger -t sbe1v1k-ecm "WiFi NSS plugin loaded" 2>/dev/null
+			return 0
+		fi
+		grep -q "^qca_wifi_nss_plugins " /proc/modules && return 0
+		i=$((i + 1))
+		sleep 1
+	done
+	logger -t sbe1v1k-ecm "WiFi NSS plugin load failed" 2>/dev/null
+	return 1
+}
+
+start() {
+	set_ppe_tcp_window_check
+
+	# 本机 modprobe 在启动环境里不传递参数、也不读 modprobe.d/options，
+	# 所以未加载时用 insmod 显式传参；ecm 默认值本来就是 5。
+	if [ ! -d /sys/module/ecm ]; then
+		insmod "/lib/modules/$(uname -r)/ecm.ko" front_end_selection=5 2>/dev/null || \
+			modprobe ecm front_end_selection=5 2>/dev/null
+	fi
+
+	load_plugin
+
+	if [ -d /sys/module/ecm ]; then
+		logger -t sbe1v1k-ecm "ECM ready (PPE_SFE, front_end_selection=5)" 2>/dev/null
+	else
+		logger -t sbe1v1k-ecm "ECM load failed" 2>/dev/null
+	fi
+}
+
+stop() {
+	rmmod "$PLUGIN" 2>/dev/null
+	rmmod ecm 2>/dev/null
+}

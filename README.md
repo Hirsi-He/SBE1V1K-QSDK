@@ -39,14 +39,13 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 - **eMMC / 分区**：mainline 布局、sysupgrade、overlay、ART 校准数据保留。
 - **Wi-Fi 7 内存修正**：`ipq9574-sbe1v1k-memfix.dtsi` 修正 bootloader
   多报 1 MiB memory bank 导致的 MHI IOVA 窗口截断。
-- **硬件加速**：`prebuilt/` 底包含支持 NSS/PPE/ECM 硬件加速的编译后驱动
-  （`qca-nss-ppe.ko`、`ecm.ko` 等）；仓库不提供其修改源码/启用配置。
+- **硬件加速**：`prebuilt/` 底包已包含并**默认启用** NSS/PPE/ECM 硬件加速
+  （编译后驱动 + 运行时配置）；仓库不提供驱动源码/补丁。
 
-> 硬件加速（NSS/PPE/ECM）：`prebuilt/` 底包里已经包含**支持硬件加速的编译后
-> 驱动**（如 `qca-nss-ppe.ko`、`ecm.ko` 等），底包固件具备这些驱动能力；本仓库
-> **不提供这些驱动的修改源码**。默认底包不包含启用/调优加速的运行时脚本；
-> `migration/seed/config` 仍按 QSDK 原始配置启用 NSS/PPE 包。从 QSDK 源码构建
-> 使用 QSDK 原始组件，不含作者的加速补丁，不能保证与预编译底包等价。
+> 硬件加速（NSS/PPE/ECM）：`prebuilt/` 底包已经包含并**默认启用** NSS/PPE/ECM
+> 硬件加速——编译后驱动（如 `qca-nss-ppe.ko`、`ecm.ko` 等）+ 运行时配置
+> （ECM init、`fse-off`、`ppe_vp=ds`、PPE sysctl）。本仓库不提供这些驱动的
+> 修改源码；从 QSDK 源码构建使用 QSDK 原始驱动组件，不保证与底包等价。
 
 ## 目录结构
 
@@ -91,8 +90,9 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 约 100 GB 磁盘、16 GB 以上内存。本仓库不提供 QSDK 源码仓库地址。
 
 > 本仓库不包含 ath12k/QSDK 驱动源码；从源码构建会使用 QSDK 原始 ath12k，
-> 不含 QCN9274 的 BDF/hw2.0 板级适配，不能保证与预编译底包的可工作 WiFi
-> 等价。需要完整驱动请用 `prebuilt/` + `migration/repack.sh`。
+> 叠加我们的加速运行时配置和预编译 `qca-nss-ppe.ko`，但不含作者的驱动
+> 源码补丁，不能保证与预编译底包的可工作 WiFi/加速等价。需要与底包一致
+> 的驱动和加速，请用 `prebuilt/` + `migration/repack.sh`。
 
 ```bash
 # 1. 准备 QSDK 14.0 源码，路径记为 $QSDK
@@ -128,8 +128,7 @@ http-uboot/chainloader 一旦损坏，只能短接 eMMC 恢复。核心规则：
 
 - 仓库只包含 SBE1V1K 的板级差异；QSDK/OpenWrt 的其余部分请使用上游源码。
 - 不含 NSS/PPE/ECM 的修改补丁源码、刷机工具、设备授权和原厂备份；
-- `prebuilt/` 底包含支持 NSS/PPE/ECM 的编译后驱动，默认不含启用/调优加速的
-  运行时脚本。
+- `prebuilt/` 底包含已启用的 NSS/PPE/ECM 驱动和运行时配置。
 - 不同批次的 SBE1V1K 可能使用不同的 PHY/校准数据；刷机前请自行备份 ART。
 - 本项目按现状提供，不提供任何明示或暗示的担保；刷机风险自负。
 

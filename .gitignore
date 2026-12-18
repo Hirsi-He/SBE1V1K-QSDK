@@ -11,4 +11,5 @@ __pycache__/
 *.fit
 *.squashfs
 *.ko
+!migration/rootfs/lib/modules/6.6.116+/qca-nss-ppe.ko
 *.exe

@@ -69,6 +69,10 @@ BASE_IMG=/path/to/base.bin OVERLAY=/path/to/rootfs ./repack.sh
 - `tree/target/linux/feeds/ipq95xx/base-files/**`：
   网络/端口映射、WiFi 配置、LED、风扇、温度、健康检查、LuCI 页面。
 - `rootfs/**`：随镜像进入 `/` 的运行时脚本（WiFi apply、温度、LuCI 覆盖）。
+- `rootfs/etc/init.d/sbe1v1k-ecm`、`etc/modules.d/56-ecm`、
+  `etc/ath12k-module-params.d/fse-off`、`etc/sysctl.d/99-sbe1v1k-perf.conf`：
+  NSS/PPE/ECM 加速运行时配置（默认启用）。
+- `rootfs/lib/modules/6.6.116+/qca-nss-ppe.ko`：预编译的 PPE 驱动模块。
 
 ## 不包含
 
@@ -77,10 +81,10 @@ BASE_IMG=/path/to/base.bin OVERLAY=/path/to/rootfs ./repack.sh
 - 作者对 NSS/PPE/ECM 硬件加速的修改补丁源码；
 - 刷机工具、设备授权/许可证、原厂备份。
 
-> `prebuilt/` 底包含编译后的驱动（含 QCN9274 BDF/hw2.0 适配），也包含支持
-> NSS/PPE/ECM 硬件加速的编译后驱动；默认底包不含启用/调优加速的运行时脚本。
-> 从 QSDK 源码构建时使用 QSDK 原始组件，不含作者的加速补丁，不能保证与底包
-> 等价；需要与底包一致的可工作 WiFi/加速，请用 `repack.sh`。
+> `prebuilt/` 底包含编译后的驱动（含 QCN9274 BDF/hw2.0 适配）和
+> NSS/PPE/ECM 加速运行时配置，默认启用加速。从 QSDK 源码构建时使用 QSDK
+> 原始驱动组件，不含作者的驱动源码补丁，不能保证与底包等价；需要与底包
+> 一致的可工作 WiFi/加速，请用 `repack.sh`。
 
 构建时 QSDK 里的原始组件按 `seed/config` 参与编译；如需裁剪，请自行修改
 `.config`。

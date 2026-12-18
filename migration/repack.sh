@@ -34,7 +34,7 @@ if [ ! -f "$BASE_IMG" ]; then
     echo "== 拼装基础镜像分卷 =="
     cat "$ROOT"/prebuilt/base-v104-open.bin.part* > "$WORK/base-v104-open.bin"
     BASE_IMG="$WORK/base-v104-open.bin"
-    EXPECT=be5cdea69ec10abddb9439f351abe62d2d74b48e807c0a756882b8dad64c87b0
+    EXPECT=71baf1848eaabedc01100d292e02172584f0512768f72dd10fb2f263c851bc06
     GOT=$(sha256sum "$BASE_IMG" | cut -d' ' -f1)
     [ "$GOT" = "$EXPECT" ] || { echo "base image checksum mismatch: $GOT" >&2; exit 1; }
   else
@@ -51,7 +51,7 @@ echo "== 解 rootfs =="
 unsquashfs -q -d "$WORK/rootfs" "$D/root" >/dev/null
 [ -f "$WORK/rootfs/www/index.html" ] || { echo "rootfs extraction incomplete" >&2; exit 1; }
 
-# 默认底包 prebuilt/base-v104-open.bin 已清理授权/加速运行时配置。
+# 默认底包已清理授权配置；包含 NSS/PPE/ECM 加速运行时配置。
 # 如使用自定义底包，请自行确认其中不含不该分发的文件。
 
 echo "== 叠加覆盖层: $OVERLAY =="

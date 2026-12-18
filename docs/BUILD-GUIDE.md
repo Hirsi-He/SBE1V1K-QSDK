@@ -6,8 +6,9 @@
 > 只改 rootfs（脚本/配置/文件/软件包）不需要 QSDK 源码：直接用
 > `prebuilt/` 的预编译底包 + `migration/repack.sh`，见仓库 README。
 >
-> 本仓库不包含 ath12k/QSDK 驱动源码。源码构建使用 QSDK 原始 ath12k，
-> 不含 QCN9274 BDF/hw2.0 板级适配；完整可工作的驱动在 prebuilt 底包里。
+> 本仓库不包含 ath12k/QSDK 驱动源码。`prebuilt/` 底包已包含并默认启用
+> NSS/PPE/ECM 硬件加速；源码构建使用 QSDK 原始驱动 + 我们的运行时配置/
+> 预编译 `qca-nss-ppe.ko`，不含作者的驱动源码补丁，不能保证与底包等价。
 
 ## 1. 环境
 
@@ -125,10 +126,11 @@ offset 7168000    rootfs squashfs
 - **不包含**ath12k/QSDK 驱动源码；
 - **不包含**高通 NSS/PPE/ECM 的修改补丁源码；
 - **不包含**刷机工具、设备授权/许可证、原厂备份；
-- `prebuilt/` 底包含支持 NSS/PPE/ECM 硬件加速的编译后驱动（如 `ecm.ko`、
-  `qca-nss-ppe.ko`）；默认底包不含启用/调优加速的运行时脚本；
+- `prebuilt/` 底包含已启用的 NSS/PPE/ECM 驱动和运行时配置；
+- `migration/rootfs` 提供加速运行时配置（ECM init、`fse-off`、`ppe_vp=ds`、
+  PPE sysctl）；
 - `migration/seed/config` 仍按 QSDK 原始配置启用 NSS/PPE 包；从 QSDK 源码
-  构建使用 QSDK 原始组件，不含作者的加速补丁，不能保证与底包等价。
+  构建使用 QSDK 原始驱动组件，不含作者的驱动源码补丁，不能保证与底包等价。
 
 构建时 QSDK 中的原始组件按 `seed/config` 的配置参与编译。若不需要某些
 厂商组件，可在 `.config` 中自行关闭。

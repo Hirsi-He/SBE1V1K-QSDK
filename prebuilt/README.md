@@ -9,22 +9,22 @@
 | 项 | 值 |
 |---|---|
 | 大小 | 43,939,840 B |
-| SHA-256 | `be5cdea69ec10abddb9439f351abe62d2d74b48e807c0a756882b8dad64c87b0` |
+| SHA-256 | `71baf1848eaabedc01100d292e02172584f0512768f72dd10fb2f263c851bc06` |
 | kernel FIT SHA-256 | `da9b81a6408413fadde5c77721b60c4d21fb389e3411eb220bf187ba68aa3c52` |
-| rootfs SHA-256 | `14de27a98701496dea3274b42c1dcd810d288dc672657118936aa1fa719c2f1a` |
+| rootfs SHA-256 | `991d11bdaa5744aadce04fbf12d6b26eea395f158342d562be19baf5ab2ef349` |
 
 ## 它包含什么
 
 - 已编译的 QSDK kernel / 驱动 / 软件包（例如 `ecm.ko`、`qca-nss-ppe.ko` 等）；
-- 上述 `ecm.ko`/`qca-nss-ppe.ko` 等驱动支持 NSS/PPE/ECM 硬件加速；
+- **NSS/PPE/ECM 硬件加速运行时配置**（ECM init、`fse-off`、`ppe_vp=ds`、
+  PPE sysctl），默认启用；
 - OpenWrt rootfs、LuCI、板级脚本；
-- 不含授权校验脚本、ECM/PPE/FSE 的运行时配置脚本（默认底包已清理）；
-  默认底包不含启用/调优加速的运行时脚本。
+- 不含授权校验脚本。
 
 ## 它不包含什么
 
 - QSDK 源码、内核源码、驱动源码；
-- 作者对 NSS/PPE/ECM 的修改补丁源码；
+- 作者对 NSS/PPE/ECM 的修改补丁源码（驱动以预编译模块提供）；
 - 设备授权/许可证、安装器、原厂备份。
 
 ## 分卷说明
