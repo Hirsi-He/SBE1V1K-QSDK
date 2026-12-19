@@ -3,6 +3,14 @@
 > 2026-12-18。实现代码在 [`integration/`](../integration/README.md)；
 > 这里只记录结论、关键取舍和验收结果。
 
+## 0. 界面截图（实机，SBE1V1K）
+
+| 仪表盘 | 应用过滤规则 |
+|---|---|
+| ![仪表盘](images/fanchmwrt/dashboard.png) | ![应用过滤](images/fanchmwrt/appfilter.png) |
+
+![在线特征库](images/fanchmwrt/feature.png)
+
 ## 1. 方案
 
 **QSDK v104 底包 + FanchmWRT 26.11 用户态覆盖**：
@@ -64,6 +72,13 @@
 IPv6 流量直接 `NF_ACCEPT`，规则不生效；强制 IPv4 时同一规则能正常识别。
 下一步需要给 `fwx.ko` 补 IPv6 客户端学习（或按二层 MAC 直接关联），
 再做一次实机验证。
+
+## 4.3 已知问题：规则名中文在列表里显示乱码
+
+应用过滤规则用中文名保存后，`uci get` 读出来是正确的 UTF-8，但列表页
+（`luci-app-fwx-appfilter` 的 `rules.htm` 经 `luci.jsonc` 转 JSON）会显示
+乱码；英文/数字规则名正常。属于 lua-jsonc 的编码问题，后续可改成
+ASCII 规则名或用 ucode 重写该接口。
 
 ## 5. 固件
 

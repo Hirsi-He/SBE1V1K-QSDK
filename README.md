@@ -25,6 +25,8 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 ./integration/build/rebuild.sh     # 用仓库里的预编译底包 + 覆盖层直接出固件
 ```
 
+![FanchmWRT 仪表盘](docs/images/fanchmwrt/dashboard.png)
+
 - 产物：`out/openwrt-ipq95xx-generic-qcom_sbe1v1k-sysupgrade-fanchmwrt-26.11*.bin`；
 - 含：FanchmWRT 中文界面、`fwxd`/`fwx.ko`（移植版，无内核补丁）、在线特征库、
   `uci.so`；
