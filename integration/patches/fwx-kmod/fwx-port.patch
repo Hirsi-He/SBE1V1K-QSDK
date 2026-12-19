@@ -1,0 +1,285 @@
+diff --git a/fwx_client_fs.c b/fwx_client_fs.c
+old mode 100644
+new mode 100755
+index 066ce9f..560bc7b
+--- a/fwx_client_fs.c
++++ b/fwx_client_fs.c
+@@ -818,7 +818,18 @@ int create_client_proc_dir(af_client_info_t *client)
+ 	
+ 	if (!client)
+ 		return -1;
+-	
++
++	/*
++	 * QSDK 移植：per-client proc 目录（/proc/net/fwx_client/<mac>/
++	 * visit_list）只用于调试，fwxd/LuCI 都不读它。它的创建
++	 * （proc_mkdir_data 取 mutex）和销毁都发生在软中断/定时器上下文，
++	 * 而 QSDK 内核开了 CONFIG_DEBUG_ATOMIC_SLEEP，会报
++	 * "sleeping function called from invalid context"。这里直接关闭，
++	 * 主统计接口（/proc/net/af_client、af_active_app 等）不受影响。
++	 */
++	return -1;
++
++	/* 原实现保留在下方，便于以后改成 workqueue 延迟创建。 */
+ 	sprintf(mac_str, MAC_FMT, MAC_ARRAY(client->mac));
+ 	
+ 	mutex_lock(&af_client_base_dir_mutex);
+diff --git a/fwx_mac.c b/fwx_mac.c
+old mode 100644
+new mode 100755
+index 91ba1bd..21ce01b
+--- a/fwx_mac.c
++++ b/fwx_mac.c
+@@ -31,7 +31,8 @@ void fwx_add_mac_node(mac_config_t *config, const unsigned char *mac) {
+     struct mac_node *new_node;
+     int hash = mac_hash(mac);
+ 
+-    new_node = kmalloc(sizeof(struct mac_node), GFP_KERNEL);
++    /* 调用点在 app_filter_write_lock() 里（原子上下文），不能用 GFP_KERNEL */
++    new_node = kmalloc(sizeof(struct mac_node), GFP_ATOMIC);
+     if (!new_node) {
+         pr_err("Memory allocation failed\n");
+         return;
+diff --git a/fwx_main.c b/fwx_main.c
+old mode 100644
+new mode 100755
+index b4b27de..3f6763f
+--- a/fwx_main.c
++++ b/fwx_main.c
+@@ -38,6 +38,7 @@
+ #include "fwx_config.h"
+ #include "fwx_mac_filter.h"
+ #include "fwx_app_filter.h"
++#include "fwx_ct_store.h"
+ 
+ 
+ MODULE_LICENSE("GPL");
+@@ -66,8 +67,11 @@ u_int32_t fwx_log_level = 3;
+ #define feature_list_write_unlock() write_unlock_bh(&af_feature_lock);
+ 
+ 
+-#define SET_APPID(ct, appid) ((ct)->fwx_data.app_id = (appid))
+-#define GET_APPID(ct) ((ct)->fwx_data.app_id)
++/*
++ * QSDK 内核不能给 struct nf_conn 增加 fwx_data 字段（会改变 netfilter
++ * 结构体布局，破坏 ecm/nss 预编译模块的 ABI），每连接状态改由
++ * fwx_ct_store 在模块内部用哈希表保存，见 fwx_ct_store.c。
++ */
+ #define MAX_OAF_NETLINK_MSG_LEN 1024
+ #define MAX_AF_SUPPORT_DATA_LEN 4096
+ #define AF_AC_CHARSET_SIZE 256
+@@ -76,25 +80,30 @@ u_int32_t fwx_log_level = 3;
+ int af_match_port(port_info_t *info, int port);
+ int af_match_one(flow_info_t *flow, af_feature_node_t *node);
+ 
+-static void fwx_update_ct_host(struct nf_conn *ct, const char *host, unsigned int len)
++static void fwx_update_ct_host(struct nf_conn *ct, const flow_info_t *flow,
++			       const char *host, unsigned int len)
+ {
++	struct fwx_ct_state st;
+ 	size_t host_size;
+ 
+-	if (!ct || !host)
++	if (!ct || !flow || !host)
+ 		return;
+ 
+-	host_size = sizeof(ct->fwx_data.host);
++	host_size = sizeof(st.host);
+ 	if (len < MIN_REPORT_URL_LEN || len >= host_size)
+ 		return;
+ 
+-	if (ct->fwx_data.host[0] &&
+-	    strnlen((const char *)ct->fwx_data.host, host_size) == len &&
+-	    strncmp((const char *)ct->fwx_data.host, host, len) == 0) {
++	fwx_ct_load(ct, flow, &st);
++
++	if (st.host[0] &&
++	    strnlen((const char *)st.host, host_size) == len &&
++	    strncmp((const char *)st.host, host, len) == 0) {
+ 		return;
+ 	}
+ 
+-	memcpy(ct->fwx_data.host, host, len);
+-	ct->fwx_data.host[len] = '\0';
++	memcpy(st.host, host, len);
++	st.host[len] = '\0';
++	fwx_ct_store_host(ct, flow, host, len);
+ }
+ 
+ typedef struct af_ac_output_item {
+@@ -2024,7 +2033,7 @@ int update_url_visiting_info(af_client_info_t *client, flow_info_t *flow)
+ 	if (af_is_ip_literal_host(host_buf))
+ 		return -1;
+ 
+-	fwx_update_ct_host(flow->ct, host_buf, len);
++	fwx_update_ct_host(flow->ct, flow, host_buf, len);
+ 	memcpy(client->visiting.visiting_url, host_buf, len);
+ 	client->visiting.visiting_url[len] = 0x0; 
+ 	client->visiting.url_time = af_get_timestamp_sec();
+@@ -2345,6 +2354,7 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
+ 	u_int8_t drop = 0;
+ 	u_int8_t malloc_data = 0;
+ 	int is_record_whitelist = 0;
++	struct fwx_ct_state fwx_st = {0};
+ 	if (!strstr(dev->name, g_lan_ifname))
+ 		return NF_ACCEPT;
+ 
+@@ -2379,15 +2389,17 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
+ 	is_record_whitelist = client->record_whitelist;
+ 	AF_CLIENT_UNLOCK_R();
+ 
+-	if (ct->fwx_data.app_id != 0)
++	fwx_ct_load(ct, &flow, &fwx_st);
++
++	if (fwx_st.app_id != 0)
+ 	{
+-		app_id = ct->fwx_data.app_id;
++		app_id = fwx_st.app_id;
+ 		
+ 		AF_LMT_DEBUG("ct appid = %d\n", app_id);
+-		u_int32_t orig_action = ct->fwx_data.action;
++		u_int32_t orig_action = fwx_st.action;
+ 
+-		int ct_action = ct->fwx_data.action;
+-		flow.ignore = (ct->fwx_data.match_status & 0x1) ? 1 : 0;
++		int ct_action = fwx_st.action;
++		flow.ignore = (fwx_st.match_status & 0x1) ? 1 : 0;
+ 
+ 
+ 		if (app_id > 0 && app_id < 1000){
+@@ -2401,9 +2413,10 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
+ 		{
+ 			if (check_app_action_changed(ct_action, app_id, client)){
+ 				ct_action = !ct_action;
+-				ct->fwx_data.action = ct_action;
++				fwx_st.action = ct_action;
+ 				AF_LMT_DEBUG("update appid %d action to %s, action = %d-->%d\n",
+-					 app_id, ct_action ? "drop" : "accept", orig_action, ct->fwx_data.action);
++					 app_id, ct_action ? "drop" : "accept", orig_action, fwx_st.action);
++				fwx_ct_store_flags(ct, &flow, &fwx_st);
+ 			}
+ 		
+ 			if (g_record_enable){
+@@ -2419,16 +2432,16 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
+ 
+ 	}
+ 
+-	if (ct->fwx_data.action){
++	if (fwx_st.action){
+ 		AF_LMT_DEBUG("ct drop\n");
+ 		return NF_DROP;
+ 	}
+ 
+-	if (ct->fwx_data.app_id != 0)
++	if (fwx_st.app_id != 0)
+ 		return NF_ACCEPT;
+ 
+ 
+-	if (ct->fwx_data.match_status & 0x2) {	
++	if (fwx_st.match_status & 0x2) {	
+ 		flow.client_hello = 1;
+ 	}
+ 
+@@ -2457,27 +2470,28 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
+ 		update_url_visiting_info(client, &flow);
+ 	}
+ 	if (flow.client_hello) {
+-		ct->fwx_data.match_status |= 0x2;  
++		fwx_st.match_status |= 0x2;
+ 	}
+ 	else {
+-		ct->fwx_data.match_status &= ~0x2;
++		fwx_st.match_status &= ~0x2;
+ 	}
++	fwx_ct_store_flags(ct, &flow, &fwx_st);
+ 
+ 
+ 	if (fwx_match_feature(&flow)){
+-		ct->fwx_data.app_id = flow.app_id;
++		fwx_st.app_id = flow.app_id;
+ 		if (flow.app_id < 1000){
+ 			flow.ignore = 1;
+ 		}
+ 		else if (flow.feature && flow.feature->ignore){
+-			ct->fwx_data.match_status |= 0x1;  
++			fwx_st.match_status |= 0x1;  
+ 			flow.ignore = 1;
+-			AF_LMT_DEBUG("gateway set ignore bit, match_status = %u\n", ct->fwx_data.match_status);
++			AF_LMT_DEBUG("gateway set ignore bit, match_status = %u\n", fwx_st.match_status);
+ 		}
+ 		
+ 		if (match_app_filter_rule(flow.app_id, client)) {
+ 			flow.drop = 1;
+-			ct->fwx_data.action = 1;  
++			fwx_st.action = 1;  
+ 			AF_LMT_INFO("##Drop App filter rule, appid = %d, mac = " MAC_FMT "\n", 
+ 					flow.app_id, MAC_ARRAY(client->mac));
+ 			if (skb->protocol == htons(ETH_P_IP) && g_tcp_rst){
+@@ -2493,11 +2507,12 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
+ 			ret = NF_DROP;
+ 		}
+ 	}
+-	
++	fwx_ct_store_flags(ct, &flow, &fwx_st);
++
+ 	if (ret != NF_DROP){
+ 		if (match_mac_filter_rule(client)) {
+ 			flow.drop = 1;
+-			ct->fwx_data.action = 1;  
++			fwx_st.action = 1;  
+ 			AF_LMT_WARN("##Drop MAC filter rule, mac = " MAC_FMT "\n", 
+ 					MAC_ARRAY(client->mac));
+ 			if (skb->protocol == htons(ETH_P_IP) && g_tcp_rst){
+@@ -2512,6 +2527,7 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
+ 			}
+ 			ret = NF_DROP;
+ 		}
++		fwx_ct_store_flags(ct, &flow, &fwx_st);
+ 	}
+ 
+ 	if (g_record_enable){
+@@ -2801,6 +2817,11 @@ void af_active_host_clean_procfs(void);
+ static int __init fwx_init(void)
+ {
+ 	int err;
++	err = fwx_ct_store_init();
++	if (err) {
++		AF_ERROR("fwx ct store init failed: %d\n", err);
++		return err;
++	}
+ 	af_conn_init();
+ 	netlink_fwx_init();
+ 	af_log_init();
+@@ -2845,6 +2866,7 @@ static void fwx_fini(void)
+ 	af_client_exit();
+ 	fwx_app_filter_exit();
+ 	fwx_mac_filter_exit();
++	fwx_ct_store_exit();
+ 	fwx_unregister_dev();
+ 	if (fwx_sock)
+ 		netlink_kernel_release(fwx_sock);
+diff --git a/k_json.c b/k_json.c
+old mode 100644
+new mode 100755
+index 12a9138..9db9a3a
+--- a/k_json.c
++++ b/k_json.c
+@@ -50,13 +50,15 @@ static void *(*cJSON_realloc)(void *ptr, size_t sz) = realloc;
+ static void (*cJSON_free)(void *ptr) = free;
+ #endif
+ 
++/* 这些分配经常发生在定时器/软中断上下文（visit_info 上报），
++ * GFP_KERNEL 会触发 QSDK 内核的 sleeping-in-atomic 检查，改用 GFP_ATOMIC。 */
+ static void *cJSON_malloc(size_t sz) {
+-	return kmalloc(sz, GFP_KERNEL);
++	return kmalloc(sz, in_atomic() ? GFP_ATOMIC : GFP_KERNEL);
+ }
+ 
+-static void *cJSON_realloc(void *ptr, size_t sz) 
++static void *cJSON_realloc(void *ptr, size_t sz)
+ {
+-	return krealloc(ptr, sz, GFP_KERNEL);
++	return krealloc(ptr, sz, in_atomic() ? GFP_ATOMIC : GFP_KERNEL);
+ }
+ 
+ static void cJSON_free(void *ptr) 

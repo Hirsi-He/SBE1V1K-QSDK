@@ -16,6 +16,24 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 > 底包含编译后的 QSDK 组件（如 `ecm.ko`、`qca-nss-ppe.ko`）。本仓库不包含
 > 作者对这些组件的修改源码。
 
+## 分支 `fanchmwrt`：FanchmWRT 界面 + 家长控制
+
+本分支把 **FanchmWRT**（主题、仪表盘、18 个 `luci-app-fwx-*` 家长控制应用）
+叠到上面的 QSDK 板级固件上，**不改内核/驱动/板级**，同样不需要 QSDK 源码：
+
+```bash
+./integration/build/rebuild.sh     # 用仓库里的预编译底包 + 覆盖层直接出固件
+```
+
+- 产物：`out/openwrt-ipq95xx-generic-qcom_sbe1v1k-sysupgrade-fanchmwrt-26.11*.bin`；
+- 含：FanchmWRT 中文界面、`fwxd`/`fwx.ko`（移植版，无内核补丁）、在线特征库、
+  `uci.so`；
+- **不含授权校验**；刷机与限制说明见
+  [`integration/README.md`](integration/README.md)、
+  [`docs/FANCHMWRT-INTEGRATION.md`](docs/FANCHMWRT-INTEGRATION.md)；
+- 从源码重建用户态：`integration/build/00-fetch-sources.sh` +
+  `integration/build/build-all.sh`。
+
 ## 硬件规格
 
 | 项目 | 规格 |
