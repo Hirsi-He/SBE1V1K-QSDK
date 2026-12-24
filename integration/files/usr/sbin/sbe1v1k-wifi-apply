@@ -1,0 +1,201 @@
+#!/bin/sh
+# SBE1V1K WiFi apply backend.
+# Config: /etc/sbe1v1k/wifi.conf on the persistent ext4 partition p35.
+# Modes:
+#   UNIFY=1 MLO=1 -> one AP MLD (2.4+5G+6G), unified SSID/key
+#   UNIFY=1 MLO=0 -> same SSID/key on three independent BSSes (no MLD)
+#   UNIFY=0       -> three independent SSIDs (per-band config), no MLD
+# Both unified and per-band settings are always kept in the file so switching
+# modes never loses data; only the active set is applied to UCI.
+CONF_DIR=/etc/sbe1v1k
+CONF=$CONF_DIR/wifi.conf
+PART=/dev/mmcblk0p35
+LOG=/tmp/sbe1v1k-wifi-apply.log
+
+log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
+
+mount_conf() {
+	grep -q " $CONF_DIR " /proc/mounts && return 0
+	mkdir -p "$CONF_DIR"
+	[ -b "$PART" ] || return 1
+	mount -t ext4 "$PART" "$CONF_DIR" 2>/dev/null || return 1
+	return 0
+}
+
+mount_conf || log "WARN: persistent config partition not mounted"
+[ -f "$CONF" ] && . "$CONF"
+
+: ${UNIFY:=0}
+: ${MLO:=0}
+: ${SSID:=OpenWrt}
+: ${KEY:=0123456789}
+: ${ENC:=sae}
+: ${ENC_2G:=$ENC}; : ${ENC_5G:=$ENC}; : ${ENC_6G:=$ENC}
+: ${BW_2G:=EHT20}; : ${BW_5G:=EHT160}; : ${BW_6G:=EHT80}
+: ${CH_2G:=6};     : ${CH_5G:=36};     : ${CH_6G:=49}
+: ${EN_2G:=1};     : ${EN_5G:=1};     : ${EN_6G:=0}
+: ${LEGACY:=0};    : ${LEGACY_SSID:=OpenWrt-Legacy}; : ${LEGACY_KEY:=$KEY}
+: ${SSID_2G:=OpenWrt}; : ${KEY_2G:=$KEY}
+: ${SSID_5G:=OpenWrt-5G}; : ${KEY_5G:=$KEY}
+: ${SSID_6G:=OpenWrt-6G}; : ${KEY_6G:=$KEY}
+
+[ "$UNIFY" = "1" ] || MLO=0
+# 单一 SSID 兼容老旧设备 / 2.4G 设备：直接在 MLD（或统一多频 BSS）上使用
+# WPA2/WPA3 混合（sae-mixed = SAE + WPA-PSK）。MLO 新设备用 SAE+PMF+多链路，
+# WPA2 老设备和 2.4G-only 设备直接连同一个 SSID 的单链路，不再另建同名兼容 BSS。
+# 6GHz 不允许 WPA2-PSK（hostapd 会拒绝），开了 6G 时退回纯 SAE。
+if [ "$MLO" = "1" ]; then
+	if [ "$EN_6G" = "1" ]; then ENC=sae; else ENC=sae-mixed; fi
+elif [ "$UNIFY" = "1" ] && { [ "$ENC" = "sae" ] || [ "$ENC" = "sae-mixed" ]; }; then
+	ENC=sae-mixed
+fi
+
+set_iface() {
+	# $1 idx, $2 ssid, $3 key, $4 mld, $5 enabled, $6 enc
+	local enc="$6"
+	[ -n "$enc" ] || enc=sae
+	uci -q set wireless.default_radio0_band$1.ssid="$2"
+	uci -q set wireless.default_radio0_band$1.encryption="$enc"
+	uci -q set wireless.default_radio0_band$1.key="$3"
+	case "$enc" in
+		sae) uci -q set wireless.default_radio0_band$1.sae_pwe='1'; uci -q set wireless.default_radio0_band$1.ieee80211w='2' ;;
+		sae-mixed) uci -q set wireless.default_radio0_band$1.sae_pwe='1'; uci -q set wireless.default_radio0_band$1.ieee80211w='1' ;;
+		owe) uci -q delete wireless.default_radio0_band$1.sae_pwe 2>/dev/null; uci -q set wireless.default_radio0_band$1.ieee80211w='2'; uci -q delete wireless.default_radio0_band$1.key 2>/dev/null ;;
+		none) uci -q delete wireless.default_radio0_band$1.sae_pwe 2>/dev/null; uci -q set wireless.default_radio0_band$1.ieee80211w='0'; uci -q delete wireless.default_radio0_band$1.key 2>/dev/null ;;
+		*) uci -q delete wireless.default_radio0_band$1.sae_pwe 2>/dev/null; uci -q set wireless.default_radio0_band$1.ieee80211w='0' ;;
+	esac
+	uci -q set wireless.default_radio0_band$1.iw_qos_map_set='-'
+	uci -q set wireless.default_radio0_band$1.enable_scs='0'
+	uci -q set wireless.default_radio0_band$1.enable_mscs='0'
+	# 手机不带 TTLM IE，hostapd 默认会以 MSG_ERROR 打印 "No TTLM elements present"；
+	# TTLM 可选，关掉后不再打印该良性错误日志（MLO 关联不受影响）。
+	uci -q set wireless.default_radio0_band$1.ttlm_enable='0'
+	uci -q set wireless.default_radio0_band$1.ppe_vp='ds'
+	# MLO 稳定性：固件在单条链路收不到 ACK 时会发 kickout，驱动转成
+	# low-ack 事件；hostapd 默认 disassoc_low_ack=1 会直接踢掉整台 MLD
+	# 终端（日志：disconnected due to excessive missing ACKs，几秒一次）。
+	# 关掉后单链路 ACK 丢失不再触发整机断连，由 inactivity 兜底。
+	uci -q set wireless.default_radio0_band$1.disassoc_low_ack='0'
+	uci -q set wireless.default_radio0_band$1.htmode="$(uci -q get wireless.radio0_band$1.htmode)"
+	uci -q set wireless.default_radio0_band$1.disabled="$([ "$5" = "1" ] && echo 0 || echo 1)"
+	if [ -n "$4" ]; then
+		uci -q set wireless.default_radio0_band$1.mld="$4"
+	else
+		uci -q delete wireless.default_radio0_band$1.mld 2>/dev/null
+	fi
+}
+
+gen() {
+	# 已有 radio0_band* 段时不要每次开机重跑 wifi config：它会把 UCI 重新规范化写入
+	# 并触发 ucitrack 的 network reload，导致已启动的无线设备被 netifd 拆分重建。
+	if ! uci -q get wireless.radio0_band0 >/dev/null 2>&1 || \
+	   ! uci -q get wireless.radio0_band2 >/dev/null 2>&1; then
+		wifi config >/dev/null 2>&1
+	fi
+	if ! uci -q get wireless.radio0_band0 >/dev/null 2>&1; then
+		log "ERR: radio0_band* sections missing"
+		return 1
+	fi
+
+	for i in 0 1 2; do
+		d=0
+		case $i in
+			0) [ "$EN_2G" = "1" ] || d=1 ;;
+			1) [ "$EN_5G" = "1" ] || d=1 ;;
+			2) [ "$EN_6G" = "1" ] || d=1 ;;
+		esac
+		uci -q set wireless.radio0_band$i.disabled="$d"
+	done
+	uci -q set wireless.radio0_band0.htmode="$BW_2G"
+	uci -q set wireless.radio0_band0.channel="$CH_2G"
+	uci -q set wireless.radio0_band1.htmode="$BW_5G"
+	uci -q set wireless.radio0_band1.channel="$CH_5G"
+	uci -q set wireless.radio0_band2.htmode="$BW_6G"
+	uci -q set wireless.radio0_band2.channel="$CH_6G"
+	# 固定信道/带宽的 AP 不需要 HT40 邻区扫描（避免 MLD 两链路同时扫描 EBUSY 报错）
+	for i in 0 1 2; do
+		uci -q set wireless.radio0_band$i.noscan='1'
+	done
+	# 5G 使用标准 DFS CAC（CAC 完成后再创建接口）：关掉 boot-up CAC，
+	# 避免 CAC 期间 MLD 反复 set beacon 失败（ret=-22）。
+	uci -q set wireless.radio0_band1.disable_iface_during_cac='1'
+
+	if [ "$UNIFY" = "1" ]; then
+		if [ "$MLO" = "1" ]; then
+			log "MODE=unified+MLO ssid=$SSID"
+			# 不要每次 gen 都 delete+重建 mld0：相同内容也会被 UCI 记为变更并
+			# commit，触发 ucitrack 的 network reload，把已启动的无线设备重建。
+			if [ "$(uci -q get wireless.mld0)" != "wifi-mld" ]; then
+				uci -q delete wireless.mld0 2>/dev/null
+				uci -q set wireless.mld0=wifi-mld
+			fi
+			uci -q set wireless.mld0.ssid="$SSID"
+			uci -q set wireless.mld0.encryption="$ENC"
+			uci -q set wireless.mld0.key="$KEY"
+			uci -q set wireless.mld0.sae_pwe='1'
+			uci -q set wireless.mld0.ppe_vp='ds'
+			uci -q set wireless.mld0.ttlm_enable='0'
+			mld=mld0
+		else
+			log "MODE=unified ssid=$SSID"
+			uci -q delete wireless.mld0
+			mld=
+		fi
+		uci -q set wireless.radio0_band0.enable_link_id='1'
+		uci -q set wireless.radio0_band1.enable_link_id='1'
+		uci -q set wireless.radio0_band2.enable_link_id='1'
+		set_iface 0 "$SSID" "$KEY" "$mld" "$EN_2G" "$ENC"
+		set_iface 1 "$SSID" "$KEY" "$mld" "$EN_5G" "$ENC"
+		set_iface 2 "$SSID" "$KEY" "$mld" "$EN_6G" "$ENC"
+	else
+		log "MODE=separate 2g=$SSID_2G 5g=$SSID_5G 6g=$SSID_6G"
+		uci -q delete wireless.mld0
+		uci -q delete wireless.radio0_band0.enable_link_id
+		uci -q delete wireless.radio0_band1.enable_link_id
+		uci -q delete wireless.radio0_band2.enable_link_id
+		set_iface 0 "$SSID_2G" "$KEY_2G" "" "$EN_2G" "$ENC_2G"
+		set_iface 1 "$SSID_5G" "$KEY_5G" "" "$EN_5G" "$ENC_5G"
+		set_iface 2 "$SSID_6G" "$KEY_6G" "" "$EN_6G" "$ENC_6G"
+	fi
+	# 不再创建同名的 WPA2 兼容 BSS：兼容性由上面 MLD/统一 BSS 的 sae-mixed
+	# 直接提供（同一 SSID、同一 BSS 集合），避免同名两套 BSS 导致手机反复横跳。
+	uci -q delete wireless.legacy2g 2>/dev/null
+	uci -q delete wireless.legacy5g 2>/dev/null
+	uci -q delete wireless.legacy 2>/dev/null
+	if [ -n "$(uci -q changes wireless)" ]; then
+		uci -q commit wireless
+	fi
+	return 0
+}
+
+case "$1" in
+	gen)
+		gen || exit 1
+		;;
+	apply)
+		: > "$LOG"
+		log "apply start"
+		gen || exit 1
+		timeout 40 wifi down >/dev/null 2>&1
+		sleep 2
+		timeout 150 wifi up >/dev/null 2>&1
+		sleep 2
+		# 状态页按频段显示 MLD 各链路 BSSID
+		iw dev phy00-mld0 info 2>/dev/null | awk '
+			/link [0-9]+:/ { idx=$2; gsub(":", "", idx) }
+			/addr / { if (idx != "") { print idx "=" $2; idx="" } else if (!m) { print "m=" $2; m=1 } }
+		' > /tmp/sbe1v1k-mld-links 2>/dev/null
+		ip link set br-lan up 2>/dev/null
+		if ! ip -4 addr show br-lan 2>/dev/null | grep -q '192.168.10.1'; then
+			ip addr add 192.168.10.1/24 dev br-lan 2>/dev/null
+		fi
+		timeout 15 ifup lan 2>/dev/null
+		sleep 1
+		ethtool -K br-lan tx off 2>/dev/null
+		log "apply done"
+		;;
+	*)
+		echo "usage: $0 gen|apply" >&2
+		exit 1
+		;;
+esac

@@ -58,6 +58,35 @@ FanchmWRT/OAF 的应用过滤内核模块依赖**内核补丁**给 `struct nf_co
 
 结果：vermagic `6.6.116+ SMP preempt mod_unload aarch64`，可直接加载到 QSDK 内核。
 
+## 稳定性与启动日志修复（2026-12-23/24）
+
+- **MLO / Wi-Fi 7**：`patches/ath12k-mlo/`（`accel_cfg.c` + `wmi-mlo-mgmt.patch`）
+  与 `files/lib/modules/6.6.116+/ath12k.ko`、`ath12k_wifi7.ko` 修复拆链竞态/
+  4 地址帧与管理帧日志；`files/usr/sbin/sbe1v1k-wifi-apply` 写
+  `disassoc_low_ack=0`、`ttlm_enable=0`、`noscan=1`；
+- **内核/DTB**：`kernel-logfix` FIT 调整 NAPI 阈值、console loglevel、debugfs 日志
+  级别，DTB 禁用 `spi@78b5000`、`bmp390@77`、`stm@6002000`；
+- **模块**：`nat46.ko` 用带 MAP-T 补丁源码重编（保留 `xlate_*` 导出）；
+  `nf_conntrack_rtsp.ko`/`nf_nat_rtsp.ko` 用正确 `Module.symvers` 重编；
+  `qca-nss-dp.ko`/`qca-nss-drv.ko`/`qca-nss-ppe-rule.ko` 日志降级；
+  `qca-nss-wifi-plugins.ko` 去掉 VP stats `pr_err`；
+- **用户态**：`files/lib/preinit/81_urandom_seed` 降为 `KERN_INFO`；
+  `files/etc/modules.d/05-sbe-nss` 按符号依赖顺序加载 86 个模块，消除
+  `Unknown symbol`；`patches/hostapd-log-level/` 与 `files/usr/sbin/hostapd`
+  修正 hostapd 日志级别；`files/lib/netifd/wireless/mac80211.sh`、
+  `hostapd.sh` 修复 PHY 就绪/未初始化变量/json_select 警告等；
+- **启动竞态**：`files/etc/init.d/dnsmasq` 等 WAN 写入 `resolv.conf.auto`
+  （最多 20s）再启动并直接发 SIGHUP；`files/lib/netifd/proto/dhcpv6.sh`
+  等 eth1 link-local DAD 完成再启 odhcp6c；`files/sbin/reload_config` 跳过
+  非 UCI 的 `etc/config/*.ini`（`nss_cfg.ini`），消除 `uci: Entry not found`；
+  `files/usr/sbin/sbe1v1k-errlog` 只按日志级别记录，boot 快照仅取
+  `dmesg -r` 的 `<0>~<4>`；
+- **未使用服务**：`build/07-image.sh` 删除底包 `80/85/S10` 授权脚本与未使用的
+  mwan3/pppoe-relay/pppoe-server/ptp/avahi/samba4/trymodedone 启动软链，
+  并移除 odhcpd `piofolder`；补 dnsmasq `rebind_domain`；
+- **verification**：冷启动后 `logread` 的 err/warn 为空、`dmesg -r` 无 `<0>~<4>`，
+  Wi-Fi 7/MLO、2.5G WAN、NSS/PPE/ECM、fwx 均正常。
+
 ## 刷机
 
 完整步骤见 [docs/HTTP-UBOOT-GUIDE.md](../docs/HTTP-UBOOT-GUIDE.md)（打包 →

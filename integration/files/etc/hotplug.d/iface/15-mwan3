@@ -1,0 +1,3 @@
+#!/bin/sh
+# SBE1V1K: mwan3 未使用（单 WAN），禁用 hotplug 避免启动期 warn
+exit 0

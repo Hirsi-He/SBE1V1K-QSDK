@@ -35,7 +35,7 @@ if [ ! -f "$BASE_IMG" ]; then
     echo "== 拼装基础镜像分卷 =="
     cat "$ROOT"/prebuilt/base-v104-open.bin.part* > "$WORK/base-v104-open.bin"
     BASE_IMG="$WORK/base-v104-open.bin"
-    EXPECT=71baf1848eaabedc01100d292e02172584f0512768f72dd10fb2f263c851bc06
+    EXPECT=5a07685d52a754e752fb58c8e5f3219c86359487fa339d94022cb7a67a88bd36
     GOT=$(sha256sum "$BASE_IMG" | cut -d' ' -f1)
     [ "$GOT" = "$EXPECT" ] || { echo "base image checksum mismatch: $GOT" >&2; exit 1; }
   else

@@ -8,9 +8,9 @@
 
 | 项 | 值 |
 |---|---|
-| 大小 | 43,939,840 B |
-| SHA-256 | `71baf1848eaabedc01100d292e02172584f0512768f72dd10fb2f263c851bc06` |
-| kernel FIT SHA-256 | `da9b81a6408413fadde5c77721b60c4d21fb389e3411eb220bf187ba68aa3c52` |
+| 大小 | 43,960,320 B |
+| SHA-256 | `5a07685d52a754e752fb58c8e5f3219c86359487fa339d94022cb7a67a88bd36` |
+| kernel FIT SHA-256 | `0e4e6a07eb0041c51a2330dac42a08f168e48bd6d17dbd8b7ee7deeb70d40a5a` |
 | rootfs SHA-256 | `991d11bdaa5744aadce04fbf12d6b26eea395f158342d562be19baf5ab2ef349` |
 
 ## 它包含什么

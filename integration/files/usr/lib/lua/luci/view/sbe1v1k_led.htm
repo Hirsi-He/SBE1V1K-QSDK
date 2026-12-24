@@ -1,0 +1,149 @@
+<%+header%>
+<%
+local uci = require "luci.model.uci".cursor()
+local fs = require "nixio.fs"
+local http = require "luci.http"
+local saved = http.formvalue("saved")
+
+local order = { "boot", "normal", "fault" }
+local label = { boot = "启动中", normal = "正常工作", fault = "异常" }
+local desc  = {
+	boot   = "上电到系统就绪之前（约 90 秒）",
+	normal = "系统正常运行",
+	fault  = "WAN 连续 90 秒无地址/无默认路由，或手动触发",
+}
+
+local function g(s, k, d)
+	return uci:get("sbe1v1k-led", s, k) or d
+end
+
+local actions = {
+	{ "solid",   "常亮" },
+	{ "blink",   "闪烁" },
+	{ "breathe", "呼吸" },
+	{ "rainbow", "彩色轮转（跑马灯）" },
+}
+%>
+<style>
+.sbe-led-wrap{max-width:1100px}
+.sbe-led-hero{background:linear-gradient(120deg,#1e3a8a,#2563eb);color:#fff;border-radius:16px;padding:20px 24px;margin-bottom:18px}
+.sbe-led-hero h1{margin:0 0 6px;font-size:22px;color:#fff}
+.sbe-led-hero p{margin:0;opacity:.85;font-size:13px}
+.sbe-led-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.sbe-led-card{background:#fff;border:1px solid #e5e9f2;border-radius:14px;padding:18px}
+.sbe-led-card h3{margin:0 0 4px;font-size:15px;display:flex;align-items:center;gap:8px}
+.sbe-led-card .dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+.sbe-led-card .sub{color:#8a94a6;font-size:12px;margin-bottom:14px;line-height:1.5}
+.sbe-row{margin-bottom:12px}
+.sbe-row label{display:block;font-size:12px;font-weight:600;color:#475467;margin-bottom:6px}
+.sbe-row input[type=color]{width:100%;height:40px;border:1px solid #e5e9f2;border-radius:10px;background:#fbfcfe;padding:2px}
+.sbe-rgb{font-family:ui-monospace,monospace;font-size:11px;color:#8a94a6;margin-top:5px;letter-spacing:.02em}
+.sbe-presets{display:flex;gap:6px;margin-top:6px}
+.sbe-preset{width:22px;height:22px;border-radius:50%;border:1px solid rgba(0,0,0,.15);cursor:pointer;padding:0}
+.sbe-preset:hover{transform:scale(1.12)}
+.sbe-row select,.sbe-row input[type=number]{width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #e5e9f2;border-radius:10px;background:#fbfcfe;font-size:14px}
+.sbe-row input[type=range]{width:100%}
+.sbe-val{float:right;color:#2563eb;font-weight:700}
+.sbe-actions{display:flex;justify-content:flex-end;margin-top:18px}
+.sbe-save{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 30px;border:0;border-radius:12px;background:#2563eb;color:#fff;font-weight:700;font-size:14px;cursor:pointer}
+.sbe-note{background:#f7f9fc;border:1px dashed #dbe2ee;border-radius:10px;padding:10px 12px;font-size:12px;color:#526070;margin-top:16px;line-height:1.6}
+.alert-message{margin:0 0 16px}
+@media (max-width:1000px){.sbe-led-grid{grid-template-columns:1fr}}
+</style>
+
+<div class="sbe-led-wrap">
+	<div class="sbe-led-hero">
+		<h1>LED 配置</h1>
+		<p>仅配置 sbe1v1k 状态指示灯（单颗 RGB）。网口灯由硬件固化，不受影响。</p>
+	</div>
+
+	<% if saved then %>
+	<div class="alert-message success">已保存并立即生效。</div>
+	<% end %>
+
+	<form method="post" action="<%=luci.dispatcher.build_url("admin/system/sbe1v1k-led/apply")%>">
+	<div class="sbe-led-grid">
+	<% for _, s in ipairs(order) do
+		local color = g(s, "color", "#00c000")
+		local act = g(s, "action", "solid")
+		local bri = tonumber(g(s, "brightness", "60")) or 60
+		local spd = tonumber(g(s, "speed", "2000")) or 2000
+	%>
+		<div class="sbe-led-card">
+			<h3><span class="dot" style="background:<%=color%>"></span><%=label[s]%></h3>
+			<div class="sub"><%=desc[s]%></div>
+
+			<div class="sbe-row">
+				<label>颜色</label>
+				<input type="color" name="<%=s%>_color" value="<%=color%>" oninput="sbeRgb('<%=s%>', this.value)" />
+				<div class="sbe-rgb" id="rgb_<%=s%>"></div>
+				<div class="sbe-presets">
+					<button type="button" class="sbe-preset" style="background:#00ff00" title="纯绿 #00FF00" onclick="sbePreset('<%=s%>', '#00ff00')"></button>
+					<button type="button" class="sbe-preset" style="background:#ff0000" title="红 #FF0000" onclick="sbePreset('<%=s%>', '#ff0000')"></button>
+					<button type="button" class="sbe-preset" style="background:#0000ff" title="蓝 #0000FF" onclick="sbePreset('<%=s%>', '#0000ff')"></button>
+					<button type="button" class="sbe-preset" style="background:#ffcc00" title="黄 #FFCC00" onclick="sbePreset('<%=s%>', '#ffcc00')"></button>
+					<button type="button" class="sbe-preset" style="background:#00ffff" title="青 #00FFFF" onclick="sbePreset('<%=s%>', '#00ffff')"></button>
+					<button type="button" class="sbe-preset" style="background:#8000ff" title="紫 #8000FF" onclick="sbePreset('<%=s%>', '#8000ff')"></button>
+					<button type="button" class="sbe-preset" style="background:#ffffff" title="白 #FFFFFF" onclick="sbePreset('<%=s%>', '#ffffff')"></button>
+				</div>
+			</div>
+
+			<div class="sbe-row">
+				<label>动作</label>
+				<select name="<%=s%>_action">
+				<% for _, a in ipairs(actions) do %>
+					<option value="<%=a[1]%>"<% if act == a[1] then %> selected="selected"<% end %>><%=a[2]%></option>
+				<% end %>
+				</select>
+			</div>
+
+			<div class="sbe-row">
+				<label>亮度 <span class="sbe-val" id="v_<%=s%>"><%=bri%>%</span></label>
+				<input type="range" min="1" max="100" step="1" name="<%=s%>_brightness" value="<%=bri%>"
+					oninput="document.getElementById('v_<%=s%>').textContent=this.value+'%'" />
+			</div>
+
+			<div class="sbe-row">
+				<label>速度（毫秒）</label>
+				<input type="number" min="100" max="20000" step="50" name="<%=s%>_speed" value="<%=spd%>" />
+			</div>
+		</div>
+	<% end %>
+	</div>
+
+	<div class="sbe-actions">
+		<button class="sbe-save" type="submit">保存并生效</button>
+	</div>
+	</form>
+
+<script type="text/javascript">
+function sbePreset(id, hex) {
+	var i = document.querySelector('input[name="' + id + '_color"]');
+	if (!i) return;
+	i.value = hex;
+	sbeRgb(id, hex);
+}
+function sbeRgb(id, hex) {
+	var e = document.getElementById('rgb_' + id);
+	if (!e) return;
+	var h = String(hex || '').replace('#', '');
+	if (h.length !== 6) return;
+	var r = parseInt(h.substr(0, 2), 16),
+	    g = parseInt(h.substr(2, 2), 16),
+	    b = parseInt(h.substr(4, 2), 16);
+	e.textContent = '#' + h.toUpperCase() + '   R' + r + '  G' + g + '  B' + b;
+}
+document.querySelectorAll('input[type=color]').forEach(function (i) {
+	sbeRgb(i.name.replace(/_color$/, ''), i.value);
+});
+</script>
+
+	<div class="sbe-note">
+		亮度按 1–100% 设置，内部换算到 0–255 硬件 PWM；速度只对「闪烁 / 呼吸 / 彩色轮转」有效。<br />
+		场景自动切换：上电 → 启动中；系统起来约 90 秒 → 正常工作；WAN 异常 90 秒 → 异常（恢复后自动回到正常）。
+	</div>
+</div>
+
+<%+footer%>
+
+<link rel="stylesheet" href="/luci-static/fanchmwrt/sbe1v1k-dark.css">

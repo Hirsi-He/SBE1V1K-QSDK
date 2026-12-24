@@ -1,0 +1,168 @@
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -358,11 +358,11 @@
+ 		ath12k_info(NULL, "ath12k: mem-profile=high -> DEFAULT\n");
+ 	} else {
+ 		ath12k_active_mem_profile = ATH12K_MEM_PROFILE_DEFAULT;
+-		ath12k_info(NULL, "ath12k: no mem-profile in cmdline -> DEFAULT\n");
++		ath12k_dbg(NULL, ATH12K_DBG_BOOT, "no mem-profile in cmdline -> DEFAULT\n");
+ 	}
+ #else
+ 	ath12k_active_mem_profile = ATH12K_MEM_PROFILE_DEFAULT;
+-	ath12k_info(NULL, "ath12k: no mem-profile in cmdline -> DEFAULT\n");
++	ath12k_dbg(NULL, ATH12K_DBG_BOOT, "no mem-profile in cmdline -> DEFAULT\n");
+ #endif
+ #endif
+ 
+@@ -788,7 +788,10 @@
+ 
+ 	ath12k_core_create_firmware_path(ab, file, path, sizeof(path));
+ 
+-	ret = firmware_request_nowarn(&fw, path, ab->dev);
++	/* SBE1V1K: 可选固件（rxgainlut 等）缺失时不要回落到用户态 firmware
++	 * fallback，避免每次开机 procd 打印 "Could not find firmware"；直接加载
++	 * 文件系统失败即返回，驱动按默认行为继续。 */
++	ret = request_firmware_direct(&fw, path, ab->dev);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 
+@@ -1144,7 +1147,7 @@
+ 		ret = ath12k_core_fetch_board_data_api_1(ab, bd,
+ 							 ATH12K_RXGAINLUT_FILE);
+ 		if (ret) {
+-			ath12k_warn(ab, "failed to fetch default %s from %s\n",
++			ath12k_dbg(ab, ATH12K_DBG_BOOT, "failed to fetch default %s from %s\n",
+ 				    ATH12K_RXGAINLUT_FILE, ab->hw_params->fw.dir);
+ 			return -ENOENT;
+ 		}
+@@ -6431,7 +6434,7 @@
+ #endif
+ 	ret = ath12k_telemetry_ab_agent_create_handler(ab);
+ 	if (ret)
+-		ath12k_err(ab, "Unable to create telemetry psoc agent object: %d\n", ret);
++		ath12k_dbg(ab, ATH12K_DBG_BOOT, "Unable to create telemetry psoc agent object: %d\n", ret);
+ 
+ #if defined(CONFIG_BRIDGE_MCAST_OFFLOAD)
+ #ifdef CPTCFG_QCN_EXTN
+--- a/drivers/net/wireless/ath/ath12k/telemetry_agent_if.c
++++ b/drivers/net/wireless/ath/ath12k/telemetry_agent_if.c
+@@ -220,7 +220,7 @@
+ 
+ 		ret = ath12k_telemetry_ab_agent_create_handler(ab);
+ 		if (ret) {
+-			ath12k_err(ab,
++			ath12k_dbg(ab, ATH12K_DBG_BOOT,
+ 				   "Unable to create telemetry psoc agent object: %d\n",
+ 				    ret);
+ 			continue;
+--- a/drivers/net/wireless/ath/ath12k/qmi.c
++++ b/drivers/net/wireless/ath/ath12k/qmi.c
+@@ -5403,7 +5403,7 @@
+ 	case ATH12K_QMI_BDF_TYPE_RXGAINLUT:
+ 		ret = ath12k_core_fetch_rxgainlut(ab, &bd);
+ 		if (ret < 0) {
+-			ath12k_warn(ab, "qmi failed to load rxgainlut\n");
++			ath12k_dbg(ab, ATH12K_DBG_BOOT, "qmi failed to load rxgainlut\n");
+ 			goto out;
+ 		}
+ 		break;
+@@ -6606,7 +6606,7 @@
+ 	if (ab->rxgainlut_support) {
+ 		ret = ath12k_qmi_load_bdf_qmi(ab, ATH12K_QMI_BDF_TYPE_RXGAINLUT);
+ 		if (ret < 0)
+-			ath12k_warn(ab, "qmi failed to load rxgainlut: %d\n", ret);
++			ath12k_dbg(ab, ATH12K_DBG_BOOT, "qmi failed to load rxgainlut: %d\n", ret);
+ 	}
+ 
+ 	if (ab->hw_params->download_calib) {
+@@ -7059,8 +7059,8 @@
+ 
+ 	ret = ath12k_hif_set_qrtr_endpoint_id(ab);
+ 	if (ret) {
+-		ath12k_warn(ab, "failed to set QRTR endpoint ID: %d\n", ret);
+-		ath12k_warn(ab, "only one device per system will be supported\n");
++		ath12k_dbg(ab, ATH12K_DBG_BOOT, "failed to set QRTR endpoint ID: %d\n", ret);
++		ath12k_dbg(ab, ATH12K_DBG_BOOT, "only one device per system will be supported\n");
+ 	}
+ 
+ 	ret = qmi_handle_init(&ab->qmi.handle, ATH12K_QMI_RESP_LEN_MAX,
+--- a/drivers/net/wireless/ath/ath12k/htc.c
++++ b/drivers/net/wireless/ath/ath12k/htc.c
+@@ -716,9 +716,16 @@
+ 
+ 	/* check response status */
+ 	if (conn_resp->connect_resp_code != ATH12K_HTC_CONN_SVC_STATUS_SUCCESS) {
+-		ath12k_err(ab, "HTC Service %s connect request failed: 0x%x)\n",
+-			   htc_service_name(service_id),
+-		       conn_resp->connect_resp_code);
++		if (service_id == ATH12K_HTC_SVC_ID_WMI_CONTROL_MAC1 ||
++		    service_id == ATH12K_HTC_SVC_ID_WMI_CONTROL_MAC2)
++			ath12k_dbg(ab, ATH12K_DBG_BOOT,
++				   "HTC Service %s connect request failed: 0x%x)\n",
++				   htc_service_name(service_id),
++				   conn_resp->connect_resp_code);
++		else
++			ath12k_err(ab, "HTC Service %s connect request failed: 0x%x)\n",
++				   htc_service_name(service_id),
++				   conn_resp->connect_resp_code);
+ 		return -EPROTO;
+ 	}
+ 
+--- a/drivers/net/wireless/ath/ath12k/wmi.c
++++ b/drivers/net/wireless/ath/ath12k/wmi.c
+@@ -19851,8 +19851,13 @@
+ 
+ 	status = ath12k_htc_connect_service(&ab->htc, &conn_req, &conn_resp);
+ 	if (status) {
+-		ath12k_warn(ab, "failed to connect to WMI CONTROL service status: %d\n",
+-			    status);
++		if (pdev_idx)
++			ath12k_dbg(ab, ATH12K_DBG_BOOT,
++				   "failed to connect to WMI CONTROL service status: %d\n",
++				   status);
++		else
++			ath12k_warn(ab, "failed to connect to WMI CONTROL service status: %d\n",
++				    status);
+ 		return status;
+ 	}
+ 
+--- a/drivers/net/wireless/ath/ath12k/qcn_extns/ini.c
++++ b/drivers/net/wireless/ath/ath12k/qcn_extns/ini.c
+@@ -424,7 +424,7 @@
+ 
+ 	meta = ath12k_cfg_lookup_meta(key);
+ 	if (!meta) {
+-		ath12k_err(NULL, "Unknown cfg item '%s'", key);
++		ath12k_dbg(NULL, ATH12K_DBG_BOOT, "Unknown cfg item '%s'", key);
+ 		return 0;
+ 	}
+ 
+--- a/drivers/net/wireless/ath/ath12k/qcn_extns/src/ini.c
++++ b/drivers/net/wireless/ath/ath12k/qcn_extns/src/ini.c
+@@ -424,7 +424,7 @@
+ 
+ 	meta = ath12k_cfg_lookup_meta(key);
+ 	if (!meta) {
+-		ath12k_err(NULL, "Unknown cfg item '%s'", key);
++		ath12k_dbg(NULL, ATH12K_DBG_BOOT, "Unknown cfg item '%s'", key);
+ 		return 0;
+ 	}
+ 
+--- a/drivers/net/wireless/ath/ath12k/vendor.c
++++ b/drivers/net/wireless/ath/ath12k/vendor.c
+@@ -9997,8 +9997,13 @@
+ 
+ 	vif = wdev_to_ieee80211_vif(wdev);
+ 	if (!vif) {
+-		ath12k_err(NULL, "vif is NULL\n");
+-		return -EINVAL;
++		/* Hostapd configures the offload type before the netdev vif is
++		 * installed; wdev->ppe_vp_type is already recorded and applied
++		 * when the vif is added. Treat as success to avoid a benign
++		 * boot-time error log.
++		 */
++		ath12k_dbg(NULL, ATH12K_DBG_PPE, "vif is NULL\n");
++		return 0;
+ 	}
+ 	if (vif->type == NL80211_IFTYPE_AP_VLAN) {
+ 		ath12k_dbg(NULL, ATH12K_DBG_PPE, "vif is AP_VLAN\n");

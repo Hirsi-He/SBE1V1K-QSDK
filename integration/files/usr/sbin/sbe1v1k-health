@@ -1,0 +1,50 @@
+#!/bin/sh
+# Persistent health logger for hang diagnosis (writes to the ext4 p35 volume).
+# Started by /etc/init.d/sbe1v1k-health at boot.
+LOG=/etc/sbe1v1k/health.log
+INTERVAL="${1:-60}"
+mkdir -p /etc/sbe1v1k 2>/dev/null
+
+while :; do
+	ts=$(date '+%F %T')
+	up=$(cut -d. -f1 /proc/uptime)
+	mem=$(free | awk '/^Mem:/{print $3"/"$2" used,"$7" avail"}')
+	tmax=$(for z in /sys/class/thermal/thermal_zone*/temp; do cat "$z" 2>/dev/null; done | sort -n | tail -1)
+	fan=$(cat /sys/class/hwmon/hwmon0/pwm1 2>/dev/null)
+	sta=$(iw dev phy00-mld0 station dump 2>/dev/null | grep -c '^Station')
+	ifs=$(iw dev 2>/dev/null | grep -c 'Interface')
+	# 自愈：QCN9274 的 PCI 驱动在内核里被拆到 ath12k_wifi7.ko（ath12k.ko 只是核心），
+	# 若只加载 ath12k 就没有 phy，netifd 会每秒重试 wifi（CPU 占 50% 以上）。
+	# 开机前 180 秒 phy 尚未注册属正常（射频固件校准约 50 秒），不要误报。
+	if [ "$ifs" = "0" ] && [ "$up" -gt 180 ] && [ "$(uci -q get wireless.radio0_band0.disabled)" != "1" ]; then
+		now=$(date +%s)
+		last=$(cat /var/run/sbe1v1k-phyfix 2>/dev/null || echo 0)
+		if [ $((now - last)) -gt 600 ]; then
+			echo "$now" > /var/run/sbe1v1k-phyfix
+			modprobe ath12k_wifi7 2>/dev/null
+			sleep 4
+			if [ -d /sys/class/ieee80211/phy00 ]; then
+				wifi up >/dev/null 2>&1
+				logger -t sbe1v1k-health "phy missing, ath12k_wifi7 loaded, wifi up" 2>/dev/null
+			else
+				logger -t sbe1v1k-health "phy missing, ath12k_wifi7 load failed" 2>/dev/null
+			fi
+		fi
+	fi
+	# 刷新 MLD 各链路 BSSID（DFS CAC 完成、接口创建后状态页需要）
+	ml=$(iw dev phy00-mld0 info 2>/dev/null | awk '
+		/link [0-9]+:/ { idx=$2; gsub(":", "", idx) }
+		/addr / { if (idx != "") { print idx "=" $2; idx="" } else if (!m) { print "m=" $2; m=1 } }
+	')
+	[ -n "$ml" ] && printf '%s\n' "$ml" > /tmp/sbe1v1k-mld-links
+	ip=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{print $2; exit}')
+	dns=$(pidof dnsmasq >/dev/null 2>&1 && echo 1 || echo 0)
+	hap=$(pidof hostapd >/dev/null 2>&1 && echo 1 || echo 0)
+	load=$(cut -d' ' -f1-3 /proc/loadavg)
+	echo "$ts up=${up}s mem=$mem tmax=${tmax:-?} fan=${fan:-?} ifs=$ifs sta=$sta brlan=${ip:-none} dnsmasq=$dns hostapd=$hap load=$load" >> "$LOG"
+	# Keep the log bounded (~300 KB); the newest lines are what matters.
+	if [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 500000 ]; then
+		tail -c 300000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+	fi
+	sleep "$INTERVAL"
+done

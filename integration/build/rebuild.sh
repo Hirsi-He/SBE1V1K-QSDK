@@ -27,7 +27,7 @@ if [ ! -f "$BASE_IMG" ]; then
   echo "== 拼装预编译底包 =="
   cat "$ROOT"/prebuilt/base-v104-open.bin.part* > "$WORK/base.bin"
   BASE_IMG="$WORK/base.bin"
-  EXPECT=71baf1848eaabedc01100d292e02172584f0512768f72dd10fb2f263c851bc06
+  EXPECT=5a07685d52a754e752fb58c8e5f3219c86359487fa339d94022cb7a67a88bd36
   GOT="$(sha256sum "$BASE_IMG" | cut -d' ' -f1)"
   [ "$GOT" = "$EXPECT" ] || { echo "底包校验失败：$GOT" >&2; exit 1; }
 fi

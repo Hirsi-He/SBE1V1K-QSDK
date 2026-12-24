@@ -1,0 +1,13 @@
+--- a/qca_nss_wifi_plugins.c
++++ b/qca_nss_wifi_plugins.c
+@@ -276,9 +276,7 @@
+ 		return PPE_VP_STATUS_PORT_INVALID;
+ 	}
+ 
+-	if (ppe_vp_update_vp_stats_cb(vp_num, vpui->stats_cb) == PPE_VP_STATUS_SUCCESS) {
+-		pr_err("VP at port num : %u, updated with stats_cb", vp_num);
+-	}
++	ppe_vp_update_vp_stats_cb(vp_num, vpui->stats_cb);
+ 
+ 	return ppe_vp_cfg_update(vp_num, vpui);
+ }

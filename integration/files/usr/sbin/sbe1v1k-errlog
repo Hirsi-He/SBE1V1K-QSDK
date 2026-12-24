@@ -1,0 +1,79 @@
+#!/bin/sh
+# SBE1V1K 持久化错误日志（写 /root/sbe-errlog，位于 ext4 overlay p29，
+# 与 p35 的 health.log 分开；跨重启保留，便于连续运行几天后回看）。
+#
+#   watch  : logread -f 全量日志 + 过滤后的错误日志（按天分文件），启动时
+#            额外把当前 dmesg 的 warn/err 快照写入 boot.log
+#   status : 每 5 分钟记录运行状态（uptime/load/内存/挂载/EXT4/WiFi/丢包计数），
+#            并把非当天的日志 gzip，清理 14 天前的 .gz，限制单文件 20MB
+LOG="${ERRLOG_DIR:-/root/sbe-errlog}"
+mkdir -p "$LOG" 2>/dev/null
+
+case "$1" in
+watch)
+	{
+		echo "===== BOOT $(date '+%F %T') uptime=$(cut -d' ' -f1 /proc/uptime) ====="
+		# 只取真正 kern.emerg..warn（dmesg -r 前缀 <0>~<4>），避免把
+		# info/debug 文本里的 "Failed"/"Invalid" 等误记为启动错误。
+		dmesg -r 2>/dev/null | grep -E '^<[0-4]>' | sed -E 's/^<[0-4]>//' | \
+			grep -vE 'rxgainlut|QRTR endpoint|WMI CONTROL|WMI MAC1|__ath12k_warn|vif is NULL' || true
+	} >> "$LOG/boot.log"
+	logread -f | awk -v dir="$LOG" '
+	{
+		line = $0
+		d = substr(line, 1, 10)
+		if (d !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/)
+			d = strftime("%Y-%m-%d")
+		ff = dir "/full-" d ".log"
+		print line >> ff
+		close(ff)
+		low = tolower(line)
+		if ((low ~ /(daemon|kern|authpriv|user)\.(err|warn|crit|alert|emerg)/) ||
+		    (low ~ /panic/) || (low ~ /oops/) || (low ~ /call trace/) ||
+		    (low ~ /segfault/) || (low ~ /out of memory/)) {
+			ef = dir "/errors-" d ".log"
+			print line >> ef
+			close(ef)
+		}
+	}'
+	;;
+status)
+	while :; do
+		ts=$(date '+%F %T')
+		up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
+		load=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)
+		mem=$(awk '/MemAvailable/{print $2}' /proc/meminfo 2>/dev/null)
+		if grep -q ' /etc/sbe1v1k ' /proc/mounts 2>/dev/null; then p35mnt=ok; else p35mnt=UNMOUNTED; fi
+		p35err=$(dmesg 2>/dev/null | grep -c 'EXT4-fs error.*mmcblk0p35')
+		extall=$(dmesg 2>/dev/null | grep -c 'EXT4-fs.*\(error\|warning\)')
+		ifs=$(iw dev 2>/dev/null | grep -c 'Interface')
+		mld=$(iw dev phy00-mld0 station dump 2>/dev/null | grep -c '^Station')
+		l5=$(iw dev phy00.1-0 station dump 2>/dev/null | grep -c '^Station')
+		l2=$(iw dev phy00.0-0 station dump 2>/dev/null | grep -c '^Station')
+		miss=$(logread 2>/dev/null | grep -c 'excessive missing ACKs')
+		echo "$ts up=${up}s load=$load memavail=${mem}KB p35=$p35mnt ext4_err=$p35err ext4_warnerr=$extall ifs=$ifs sta_mld=$mld sta_5g=$l5 sta_2g=$l2 missing_acks=$miss" >> "$LOG/status.log"
+		today=$(date +%Y-%m-%d)
+		for f in "$LOG"/full-*.log "$LOG"/errors-*.log; do
+			[ -f "$f" ] || continue
+			bn=${f##*/}
+			d=${bn#*-}
+			d=${d%.log}
+			[ "$d" = "$today" ] && continue
+			gzip -f "$f" 2>/dev/null
+		done
+		find "$LOG" -type f -name '*.gz' -mtime +14 -exec rm -f {} \; 2>/dev/null
+		for f in "$LOG"/full-*.log "$LOG"/errors-*.log; do
+			[ -f "$f" ] || continue
+			sz=$(wc -c < "$f" 2>/dev/null || echo 0)
+			if [ "$sz" -gt 20971520 ]; then
+				tail -c 10485760 "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+			fi
+		done
+		sleep 300
+	done
+	;;
+*)
+	echo "usage: $0 watch|status" >&2
+	exit 1
+	;;
+esac

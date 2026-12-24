@@ -30,6 +30,8 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 - 产物：`out/openwrt-ipq95xx-generic-qcom_sbe1v1k-sysupgrade-fanchmwrt-26.11*.bin`；
 - 含：FanchmWRT 中文界面、`fwxd`/`fwx.ko`（移植版，无内核补丁）、在线特征库、
   `uci.so`；
+- **启动日志清零**：已修复 dnsmasq/odhcp6c/Samba/S10 uci 等剩余 err/warn，
+  内核 DTB/模块日志降级；详见 [`integration/README.md`](integration/README.md)。
 - **不含授权校验**；刷机完整步骤见
   [`docs/HTTP-UBOOT-GUIDE.md`](docs/HTTP-UBOOT-GUIDE.md)，集成/限制说明见
   [`integration/README.md`](integration/README.md)、

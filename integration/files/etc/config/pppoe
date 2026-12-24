@@ -1,0 +1,3 @@
+# SBE1V1K: WAN 为 DHCP，未使用 PPPoE relay / server。
+# 原厂默认的 pppoe_relay 段会在 wan ifup 时由 65-pppoe 热插拔拉起
+# pppoe-relay，这里移除以免无用进程和启动日志。

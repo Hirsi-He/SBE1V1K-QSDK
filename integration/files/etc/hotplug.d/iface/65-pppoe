@@ -1,0 +1,3 @@
+#!/bin/sh
+# SBE1V1K: 未使用 PPPoE relay，禁用热插拔启动
+exit 0

@@ -91,6 +91,8 @@ echo "== 本仓库覆盖文件（integration/files）=="
 # rc.d 软链（rootfs 里 softlink；Windows 上不能保存，打包时创建）
 mkdir -p "$OUT/etc/rc.d"
 ln -sfn ../init.d/fwx "$OUT/etc/rc.d/S96fwx"
+[ -f "$OUT/etc/init.d/sbe1v1k-errlog" ] && \
+  ln -sfn ../init.d/sbe1v1k-errlog "$OUT/etc/rc.d/S99sbe1v1k-errlog"
 
 # 翻译 .po 不预编译：没有 .lmo 时 LuCI 回退英文；中文界面后续用 po2lmo 生成
 find "$OUT" -name '*.po' -delete

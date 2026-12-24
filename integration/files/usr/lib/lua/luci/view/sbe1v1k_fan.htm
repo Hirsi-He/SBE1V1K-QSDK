@@ -1,0 +1,317 @@
+<%+header%>
+<%
+local fs = require "nixio.fs"
+local sys = require "luci.sys"
+local http = require "luci.http"
+local t = {}
+local CONFDIR = "/etc/sbe1v1k"
+local CONF = CONFDIR .. "/fan.conf"
+sys.call("mkdir -p " .. CONFDIR ..
+	"; grep -q ' " .. CONFDIR .. " ' /proc/mounts || mount -t ext4 /dev/mmcblk0p35 " .. CONFDIR .. " 2>/dev/null")
+local d = fs.readfile(CONF)
+if d then for k, v in d:gmatch("([%w_]+)=(.-)\n") do t[k] = v end end
+local defs = {
+	normal      = "30:10,35:20,40:30,45:40,50:60,55:80,60:90,65:90,70:100,80:100",
+	quiet       = "45:10,50:20,55:30,60:40,65:55,70:70,75:85,80:100,90:100",
+	performance = "30:30,35:45,40:60,45:75,50:90,55:100,70:100",
+	full        = "30:40,35:55,40:70,45:85,50:100,60:100",
+}
+local function cfg(name, def)
+	return t[name] ~= nil and t[name] ~= "" and t[name] or def
+end
+local function curve(name)
+	return cfg("CURVE_" .. name:upper(), defs[name])
+end
+local function js_points(s)
+	local out = {}
+	for pair in s:gmatch("[^,]+") do
+		local a, b = pair:match("^(%d+):(%d+)$")
+		if a then out[#out + 1] = "[" .. a .. "," .. b .. "]" end
+	end
+	return "[" .. table.concat(out, ",") .. "]"
+end
+local profile = cfg("PROFILE", "normal")
+if defs[profile] == nil then profile = "normal" end
+local step = cfg("STEP", "1")
+local smooth = cfg("SMOOTH", "0")
+local hysteresis = cfg("HYSTERESIS", "3")
+local interval = cfg("INTERVAL", "5")
+local failsafe = cfg("FAILSAFE", "90")
+local status = fs.readfile("/var/run/sbe1v1k-fancontrol.json") or ""
+local curtemp = tonumber(status:match('"temperature":(%d+)') or "") or 0
+local curpct = tonumber(status:match('"percent":(%d+)') or "") or 0
+local rpmv = tonumber(fs.readfile("/var/run/sbe1v1k-fanrpm") or "") or 0
+if rpmv < 0 then rpmv = 0 end
+local saved = http.formvalue("saved")
+local err = http.formvalue("err")
+%>
+<style>
+.fan-wrap{--p:#2563eb;--bd:#e6e9f0;--muted:#6b7280;width:100%;color:#111827}
+.fan-card{background:#fff;border:1px solid var(--bd);border-radius:16px;padding:18px 20px;margin:14px 0;box-shadow:0 1px 2px rgba(16,24,40,.05)}
+.fan-card h3{font-size:15px;font-weight:700;margin:0 0 14px;display:flex;align-items:center;gap:8px}
+.fan-modes{display:flex;flex-wrap:wrap;gap:10px}
+.fan-mode{position:relative;display:inline-flex;align-items:center;gap:8px;line-height:1;border:1px solid var(--bd);border-radius:999px;padding:8px 16px;cursor:pointer;font-size:13px;background:#fbfcfe;color:#475467}
+.fan-mode:has(input:checked){border-color:var(--p);background:#eaf1ff;color:var(--p);font-weight:700}
+.fan-mode input[type=radio]{position:absolute;opacity:0;width:0;height:0;margin:0;padding:0;pointer-events:none}
+.fan-radio{width:16px;height:16px;border:2px solid #cbd5e1;border-radius:50%;box-sizing:border-box;background:#fff;position:relative;flex:0 0 auto;transition:.15s}
+.fan-mode input:checked + .fan-radio{border-color:var(--p);background:var(--p)}
+.fan-radio::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#fff;display:none}
+.fan-mode input:checked + .fan-radio::after{display:block}
+.fan-chk{position:relative;display:flex!important;align-items:center;gap:8px;margin:0!important;font-size:13px!important;font-weight:400!important;color:#475467!important;line-height:1.2!important;cursor:pointer;min-height:36px}
+.fan-chk input[type=checkbox]{position:absolute;opacity:0;width:0;height:0;margin:0;padding:0;pointer-events:none}
+.fan-box{width:16px;height:16px;border:2px solid #cbd5e1;border-radius:4px;box-sizing:border-box;background:#fff;position:relative;flex:0 0 auto;transition:.15s}
+.fan-chk input:checked + .fan-box{border-color:var(--p);background:var(--p)}
+.fan-box::after{content:"";position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg);display:none}
+.fan-chk input:checked + .fan-box::after{display:block}
+.fan-chart{width:100%;max-width:1100px;border:1px solid var(--bd);border-radius:12px;background:#fff;touch-action:none}
+.fan-live{font-size:13px;color:#475467;margin:0 0 10px;font-variant-numeric:tabular-nums}
+.fan-live b{color:#2563eb;font-weight:700}
+.fan-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px 16px;margin-top:16px}
+.fan-item label{display:block;font-size:12px;font-weight:600;color:#475467;margin-bottom:6px}
+.fan-item input[type=number]{width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--bd);border-radius:9px;background:#fbfcfe}
+.fan-note{color:var(--muted);font-size:12px;line-height:1.6;margin:10px 0 0}
+.fan-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:16px 0 4px}
+.fan-save{background:var(--p);color:#fff;border:0;border-radius:11px;padding:11px 26px;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 6px 14px rgba(37,99,235,.22)}
+.fan-reset{background:#fff;border:1px solid var(--bd);border-radius:11px;padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer;color:#b42318}
+.fan-legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin-top:10px;flex-wrap:wrap}
+.dot{border-radius:50%;display:inline-block;width:9px;height:9px;margin-right:5px;vertical-align:middle}
+@media(max-width:900px){.fan-grid{grid-template-columns:1fr 1fr}}
+</style>
+
+<div class="fan-wrap">
+	<form method="post" action="<%=luci.dispatcher.build_url('admin/system/sbe1v1k-fan/apply')%>" onsubmit="return fanSubmit()">
+	<div class="fan-card">
+		<h3>风扇模式</h3>
+		<div class="fan-modes">
+			<label class="fan-mode"><input type="radio" name="profile" value="normal"<%= profile == "normal" and " checked=\"checked\"" or "" %> onchange="fanSwitch(this.value)" /><span class="fan-radio"></span>自动模式</label>
+			<label class="fan-mode"><input type="radio" name="profile" value="quiet"<%= profile == "quiet" and " checked=\"checked\"" or "" %> onchange="fanSwitch(this.value)" /><span class="fan-radio"></span>静音模式</label>
+			<label class="fan-mode"><input type="radio" name="profile" value="performance"<%= profile == "performance" and " checked=\"checked\"" or "" %> onchange="fanSwitch(this.value)" /><span class="fan-radio"></span>性能模式</label>
+			<label class="fan-mode"><input type="radio" name="profile" value="full"<%= profile == "full" and " checked=\"checked\"" or "" %> onchange="fanSwitch(this.value)" /><span class="fan-radio"></span>全速模式</label>
+		</div>
+		<p class="fan-note">每种模式都有一套内置曲线；选中后可以在下方图上拖动圆点调整，只修改当前模式的曲线。</p>
+	</div>
+
+	<input type="hidden" name="curve_normal" id="curve_normal" value="<%=curve("normal")%>" />
+		<input type="hidden" name="curve_quiet" id="curve_quiet" value="<%=curve("quiet")%>" />
+		<input type="hidden" name="curve_performance" id="curve_performance" value="<%=curve("performance")%>" />
+		<input type="hidden" name="curve_full" id="curve_full" value="<%=curve("full")%>" />
+		<div class="fan-card">
+			<h3>温度曲线 <span style="font-weight:400;font-size:12px;color:#9aa4b2">（拖动圆点；空白处单击加点；双击圆点删点）</span></h3>
+			<div class="fan-live" id="fan-live">当前：<b><%=curtemp%></b> °C · <b><%=rpmv > 0 and tostring(rpmv) or "-"%></b> RPM · 占空比 <b><%=curpct%></b>%</div>
+			<canvas id="fan-chart" class="fan-chart" width="1100" height="560"></canvas>
+			<div class="fan-legend">
+				<span><span class="dot" style="background:#2563eb"></span>曲线</span>
+				<span><span class="dot" style="background:#ef4444"></span>当前温度/转速</span>
+				<span><span class="dot" style="background:#f59e0b"></span>最低可编辑温度 30°C</span>
+			</div>
+			<div class="fan-grid">
+				<div class="fan-item"><label>阶跃</label><label class="fan-chk"><input type="checkbox" name="step" value="1" id="fan-step"<%= step == "1" and " checked=\"checked\"" or "" %> onchange="fanDraw()" /><span class="fan-box"></span>到达温度点后跳变</label></div>
+				<div class="fan-item"><label>平滑限速</label><label class="fan-chk"><input type="checkbox" name="smooth" value="1" id="fan-smooth"<%= smooth == "1" and " checked=\"checked\"" or "" %> /><span class="fan-box"></span>每次最多变 10%</label></div>
+				<div class="fan-item"><label>降温回差（°C）</label><input type="number" name="hysteresis" min="1" max="10" value="<%=hysteresis%>" /></div>
+				<div class="fan-item"><label>采样间隔（秒）</label><input type="number" name="interval" min="2" max="30" value="<%=interval%>" /></div>
+				<div class="fan-item"><label>失效温度（°C）</label><input type="number" name="failsafe" min="70" max="110" value="<%=failsafe%>" /></div>
+			</div>
+			<p class="fan-note">最低可编辑温度 <b>30°C</b>：低于 30°C 固定 0%，曲线点低于 30°C 不能保存；最后一个点必须是 100%，且不得晚于失效温度。</p>
+		</div>
+		<div class="fan-actions">
+			<button type="button" class="fan-reset" onclick="fanReset()">恢复当前模式内置值</button>
+			<button type="submit" class="fan-save">保存并应用</button>
+		</div>
+	</form>
+	<% if saved then %><div class="alert-message success">已保存并应用，风扇曲线已更新。</div>
+	<% elseif err then %><div class="alert-message warning">保存失败：<%=pcdata(err)%></div><% end %>
+</div>
+
+<script type="text/javascript">
+var FAN = {
+	profiles: {
+		normal: <%=js_points(curve("normal"))%>,
+		quiet: <%=js_points(curve("quiet"))%>,
+		performance: <%=js_points(curve("performance"))%>,
+		full: <%=js_points(curve("full"))%>
+	},
+	defaults: {
+		normal: <%=js_points(defs.normal)%>,
+		quiet: <%=js_points(defs.quiet)%>,
+		performance: <%=js_points(defs.performance)%>,
+		full: <%=js_points(defs.full)%>
+	},
+	profile: "<%=profile%>",
+	minTemp: 30,
+	temp: <%=curtemp%>,
+	percent: <%=curpct%>,
+	rpm: <%=rpmv%>
+};
+var FAN_CV, FAN_CTX, FAN_W, FAN_H, FAN_L = 64, FAN_R = 26, FAN_T = 24, FAN_B = 50, fanDragIdx = -1, fanDragProfile = null;
+function fanX(t) { return FAN_L + t / 100 * (FAN_W - FAN_L - FAN_R); }
+function fanY(p) { return FAN_H - FAN_B - p / 100 * (FAN_H - FAN_T - FAN_B); }
+function fanCurve() { return FAN.profiles[FAN.profile] || []; }
+function fanRound5(v, max) { v = Math.round(v / 5) * 5; if (v < FAN.minTemp) v = FAN.minTemp; if (v > max) v = max; return v; }
+function fanDraw() {
+	FAN_CTX.clearRect(0, 0, FAN_W, FAN_H);
+	FAN_CTX.fillStyle = "#101620"; FAN_CTX.fillRect(0, 0, FAN_W, FAN_H);
+	FAN_CTX.strokeStyle = "#232b38"; FAN_CTX.lineWidth = 1;
+	FAN_CTX.font = "13px sans-serif"; FAN_CTX.fillStyle = "#9aa4b2";
+	for (var t = 0; t <= 100; t += 10) {
+		FAN_CTX.beginPath(); FAN_CTX.moveTo(fanX(t), FAN_T); FAN_CTX.lineTo(fanX(t), FAN_H - FAN_B); FAN_CTX.stroke();
+		FAN_CTX.fillText(t + "°", fanX(t) - 7, FAN_H - FAN_B + 18);
+	}
+	for (var p = 0; p <= 100; p += 10) {
+		FAN_CTX.beginPath(); FAN_CTX.moveTo(FAN_L, fanY(p)); FAN_CTX.lineTo(FAN_W - FAN_R, fanY(p)); FAN_CTX.stroke();
+		FAN_CTX.fillText(p + "%", 12, fanY(p) + 4);
+	}
+	FAN_CTX.strokeStyle = "#f59e0b"; FAN_CTX.setLineDash([5, 4]);
+	FAN_CTX.beginPath(); FAN_CTX.moveTo(fanX(FAN.minTemp), FAN_T); FAN_CTX.lineTo(fanX(FAN.minTemp), FAN_H - FAN_B); FAN_CTX.stroke();
+	FAN_CTX.setLineDash([]);
+	var pts = fanCurve().slice().sort(function(a, b) { return a[0] - b[0]; });
+	var step = document.getElementById("fan-step").checked;
+	FAN_CTX.strokeStyle = "#2563eb"; FAN_CTX.fillStyle = "#2563eb"; FAN_CTX.lineWidth = 3;
+	FAN_CTX.beginPath();
+	if (pts.length) {
+		FAN_CTX.moveTo(fanX(0), fanY(0));
+		FAN_CTX.lineTo(fanX(pts[0][0]), fanY(0));
+		if (step) {
+			for (var i = 0; i < pts.length; i++) {
+				FAN_CTX.lineTo(fanX(pts[i][0]), fanY(pts[i][1]));
+				var next = (i + 1 < pts.length) ? pts[i + 1][0] : 100;
+				FAN_CTX.lineTo(fanX(next), fanY(pts[i][1]));
+			}
+		} else {
+			for (var i = 0; i < pts.length; i++)
+				FAN_CTX.lineTo(fanX(pts[i][0]), fanY(pts[i][1]));
+			FAN_CTX.lineTo(fanX(100), fanY(pts[pts.length - 1][1]));
+		}
+	}
+	FAN_CTX.stroke();
+	FAN_CTX.fillStyle = "#2563eb";
+	for (var i = 0; i < pts.length; i++) {
+		FAN_CTX.beginPath(); FAN_CTX.arc(fanX(pts[i][0]), fanY(pts[i][1]), 6, 0, Math.PI * 2); FAN_CTX.fill();
+		FAN_CTX.fillStyle = "#101620"; FAN_CTX.beginPath(); FAN_CTX.arc(fanX(pts[i][0]), fanY(pts[i][1]), 3, 0, Math.PI * 2); FAN_CTX.fill(); FAN_CTX.fillStyle = "#2563eb";
+	}
+	if (FAN.temp > 0) {
+		FAN_CTX.fillStyle = "#ef4444";
+		FAN_CTX.beginPath(); FAN_CTX.arc(fanX(Math.min(FAN.temp, 100)), fanY(Math.min(FAN.percent, 100)), 6, 0, Math.PI * 2); FAN_CTX.fill();
+		FAN_CTX.font = "12px sans-serif"; FAN_CTX.fillText(FAN.temp + "°C / " + (FAN.rpm > 0 ? FAN.rpm + " RPM" : "-"), fanX(Math.min(FAN.temp, 100)) + 9, fanY(Math.min(FAN.percent, 100)) - 8);
+	}
+}
+function fanPos(ev) {
+	var r = FAN_CV.getBoundingClientRect();
+	return {
+		x: (ev.clientX - r.left) * (FAN_W / r.width),
+		y: (ev.clientY - r.top) * (FAN_H / r.height)
+	};
+}
+function fanTempAt(x) { return Math.max(0, Math.min(100, (x - FAN_L) / (FAN_W - FAN_L - FAN_R) * 100)); }
+function fanPctAt(y) { return Math.max(0, Math.min(100, (FAN_H - FAN_B - y) / (FAN_H - FAN_T - FAN_B) * 100)); }
+function fanHit(x, y) {
+	var pts = fanCurve();
+	for (var i = 0; i < pts.length; i++)
+		if (Math.abs(fanX(pts[i][0]) - x) < 11 && Math.abs(fanY(pts[i][1]) - y) < 11) return i;
+	return -1;
+}
+function fanSwitch(name) {
+	FAN.profile = name;
+	fanDraw();
+}
+function fanReset() {
+	FAN.profiles[FAN.profile] = FAN.defaults[FAN.profile].map(function(p) { return [p[0], p[1]]; });
+	fanDraw();
+}
+function fanSubmit() {
+	for (var name in FAN.profiles) {
+		var pts = FAN.profiles[name].slice().sort(function(a, b) { return a[0] - b[0]; });
+		var lastT = -1, lastP = -1;
+		if (pts.length < 2) { alert("每种模式至少需要两个曲线点"); return false; }
+		for (var i = 0; i < pts.length; i++) {
+			var t = pts[i][0], p = pts[i][1];
+			if (t < FAN.minTemp) { alert("温度点不能低于 " + FAN.minTemp + "°C"); return false; }
+			if (t <= lastT) { alert("温度点必须严格递增"); return false; }
+			if (p < lastP) { alert("转速不能随温度下降"); return false; }
+			lastT = t; lastP = p;
+		}
+		if (lastP !== 100) { alert("最后一个点必须是 100%"); return false; }
+		FAN.profiles[name] = pts;
+		document.getElementById("curve_" + name).value = pts.map(function(q) { return q[0] + ":" + q[1]; }).join(",");
+	}
+	var pf = document.querySelector('input[name=profile]:checked');
+	if (pf) FAN.profile = pf.value;
+	document.getElementById("fan-step").value = document.getElementById("fan-step").checked ? "1" : "0";
+	document.getElementById("fan-smooth").value = document.getElementById("fan-smooth").checked ? "1" : "0";
+	return true;
+}
+function fanPoll() {
+	var x = new XMLHttpRequest();
+	x.open("GET", "<%=luci.dispatcher.build_url('admin/system/sbe1v1k-fan/status')%>", true);
+	x.onload = function() {
+		try {
+			var d = JSON.parse(x.responseText);
+			if (d && typeof d.temperature === "number") {
+				FAN.temp = d.temperature;
+				FAN.percent = d.percent;
+				FAN.rpm = (typeof d.rpm === 'number') ? d.rpm : 0;
+				var el = document.getElementById('fan-live');
+				if (el) el.innerHTML = '当前：<b>' + FAN.temp + '</b> °C · <b>' +
+					(FAN.rpm > 0 ? FAN.rpm : '-') + '</b> RPM · 占空比 <b>' +
+					FAN.percent + '</b>%';
+				fanDraw();
+			}
+		} catch (e) {}
+	};
+	x.send();
+}
+document.addEventListener("DOMContentLoaded", function() {
+	FAN_CV = document.getElementById("fan-chart");
+	FAN_CTX = FAN_CV.getContext("2d");
+	FAN_W = FAN_CV.width; FAN_H = FAN_CV.height;
+	FAN_CV.addEventListener("mousedown", function(ev) {
+		var q = fanPos(ev), idx = fanHit(q.x, q.y);
+		if (idx >= 0) { fanDragIdx = idx; fanDragProfile = FAN.profile; return; }
+		var t = fanRound5(fanTempAt(q.x), 100);
+		var p = Math.round(fanPctAt(q.y) / 5) * 5;
+		var pts = fanCurve();
+		var np = [t, p];
+		pts.push(np);
+		pts.sort(function(a, b) { return a[0] - b[0]; });
+		var ni = pts.indexOf(np);
+		// Keep the curve monotonic: clamp the new point between its neighbours.
+		if (ni > 0 && np[1] < pts[ni - 1][1]) np[1] = pts[ni - 1][1];
+		if (ni + 1 < pts.length && np[1] > pts[ni + 1][1]) np[1] = pts[ni + 1][1];
+		FAN.profiles[FAN.profile] = pts;
+		fanDraw();
+	});
+	FAN_CV.addEventListener("mousemove", function(ev) {
+		if (fanDragIdx < 0 || fanDragProfile !== FAN.profile) return;
+		var q = fanPos(ev);
+		var pts = FAN.profiles[FAN.profile];
+		var pt = pts[fanDragIdx];
+		pt[0] = fanRound5(fanTempAt(q.x), 100);
+		pt[1] = Math.max(0, Math.min(100, Math.round(fanPctAt(q.y) / 5) * 5));
+		pts.sort(function(a, b) { return a[0] - b[0]; });
+		var idx = pts.indexOf(pt);
+		// A higher-temperature point may never run slower than a lower one.
+		// Raising the dragged point also raises every point to its right that
+		// would otherwise be slower; lowering it is clamped by its left neighbour.
+		if (idx > 0 && pt[1] < pts[idx - 1][1]) pt[1] = pts[idx - 1][1];
+		for (var i = idx + 1; i < pts.length; i++)
+			if (pts[i][1] < pt[1]) pts[i][1] = pt[1];
+		fanDragIdx = idx;
+		fanDraw();
+	});
+	FAN_CV.addEventListener("mouseup", function() { fanDragIdx = -1; fanDragProfile = null; });
+	FAN_CV.addEventListener("mouseleave", function() { fanDragIdx = -1; fanDragProfile = null; });
+	FAN_CV.addEventListener("dblclick", function(ev) {
+		var q = fanPos(ev), idx = fanHit(q.x, q.y);
+		if (idx < 0) return;
+		var pts = fanCurve();
+		if (pts.length <= 2) { alert("至少保留两个点"); return; }
+		pts.splice(idx, 1);
+		FAN.profiles[FAN.profile] = pts;
+		fanDraw();
+	});
+	fanDraw();
+	fanPoll();
+	setInterval(fanPoll, 2000);
+});
+</script>
+<%+footer%>
+<link rel="stylesheet" href="/luci-static/fanchmwrt/sbe1v1k-dark.css">

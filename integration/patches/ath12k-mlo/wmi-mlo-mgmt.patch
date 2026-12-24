@@ -1,0 +1,71 @@
+--- a/drivers/net/wireless/ath/ath12k/wmi.c	2026-12-22 22:40:05.083526200 +0800
++++ b/drivers/net/wireless/ath/ath12k/wmi.c	2026-12-22 22:41:03.848179900 +0800
+@@ -12384,6 +12384,37 @@
+ 	spin_unlock_bh(&ar->arsta_lock);
+ }
+ 
++/*
++ * Find a link station on @ar for a management frame transmitter address.
++ * MLO stations can be referenced either by their per-link address (what the
++ * firmware reports for frames received on that link) or by their MLD address
++ * (used by some clients/firmware paths). Try both before giving up.
++ * Caller must hold @ar->arsta_lock.
++ */
++static struct ath12k_link_sta *
++ath12k_link_sta_find_for_mgmt(struct ath12k *ar, const u8 *addr)
++{
++	struct ath12k_link_sta *arsta;
++	u32 bkt;
++
++	lockdep_assert_held(&ar->arsta_lock);
++
++	arsta = ath12k_link_sta_find_by_addr(ar, addr);
++	if (arsta)
++		return arsta;
++
++	if (!ar->arsta_list)
++		return NULL;
++
++	ath12k_link_sta_for_each(ar, bkt, arsta) {
++		if (arsta->ahsta && arsta->ahsta->is_mlo &&
++		    ether_addr_equal(arsta->ahsta->addr, addr))
++			return arsta;
++	}
++
++	return NULL;
++}
++
+ static void ath12k_mgmt_rx_event(struct ath12k_base *ab, struct sk_buff *skb)
+ {
+ 	struct ath12k_wmi_mgmt_rx_arg rx_ev = {0};
+@@ -12610,11 +12641,11 @@
+ 
+ 	if (is_4addr_null_pkt) {
+ 		spin_lock_bh(&ar->arsta_lock);
+-		arsta = ath12k_link_sta_find_by_addr(ar, hdr->addr2);
++		arsta = ath12k_link_sta_find_for_mgmt(ar, hdr->addr2);
+ 		if (!arsta || arsta->is_bridge_peer || arsta->is_self_peer) {
+ 			spin_unlock_bh(&ar->arsta_lock);
+-			ath12k_warn(ab, "arsta not found %pM\n",
+-				    hdr->addr2);
++			ath12k_dbg_level(ab, ATH12K_DBG_MGMT, ATH12K_DBG_L1,
++					 "arsta not found %pM\n", hdr->addr2);
+ 			dev_kfree_skb(skb);
+ 			goto exit;
+ 		}
+@@ -12643,11 +12674,12 @@
+ 		bool enc_assoc;
+ 
+ 		spin_lock_bh(&ar->arsta_lock);
+-		arsta = ath12k_link_sta_find_by_addr(ar, hdr->addr2);
++		arsta = ath12k_link_sta_find_for_mgmt(ar, hdr->addr2);
+ 		if (!arsta) {
+ 			spin_unlock_bh(&ar->arsta_lock);
+-			ath12k_warn(ab, "arsta not found %pM\n",
+-				    hdr->addr2);
++			/* Expected for late frames racing with STA teardown. */
++			ath12k_dbg_level(ab, ATH12K_DBG_MGMT, ATH12K_DBG_L1,
++					 "arsta not found %pM\n", hdr->addr2);
+ 			dev_kfree_skb(skb);
+ 			goto exit;
+ 		}

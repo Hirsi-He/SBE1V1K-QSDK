@@ -45,6 +45,8 @@ echo "== 应用移植补丁 =="
 ( cd "$WORK" && patch -p1 --no-backup-if-mismatch < "$PATCHDIR/fwx-port.patch" )
 # 上游 Makefile 是 CRLF，直接追加一行（不必打补丁）
 printf 'fwx-objs += fwx_ct_store.o\n' >> "$WORK/Makefile"
+# 启动横幅从默认 KERN_WARNING 降到 KERN_INFO，避免开机日志误报
+sed -i 's/printk("fwx:/printk(KERN_INFO "fwx:/g' "$WORK/fwx_main.c"
 
 echo "== 编译 fwx.ko =="
 make -C "$KDIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- M="$WORK" \

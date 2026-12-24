@@ -1,0 +1,13 @@
+--- a/drivers/net/wireless/ath/ath12k/vendor.c
++++ b/drivers/net/wireless/ath/ath12k/vendor.c
+@@ -10348,8 +10348,8 @@
+ 	return 0;
+
+ err:
+-	ath12k_err(NULL,
+-		   "get failed with err=%d\n", ret);
++	ath12k_dbg(NULL, ATH12K_DBG_CFG,
++		   "get failed with err=%d\n", ret);
+ 	kfree_skb(skb);
+ 	return ret;
+ }
