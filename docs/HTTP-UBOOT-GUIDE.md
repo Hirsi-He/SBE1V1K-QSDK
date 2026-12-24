@@ -280,21 +280,18 @@ sha256sum -c SHA256SUMS
 
 ### 4.1 拆机
 
-1. 拔掉电源和所有网线，等待电容放电。
-2. 拆下底部两颗螺丝（论坛作者说明卡扣缝隙可从靠近这两颗螺丝的位置开始撬）。
-3. 用塑料撬片沿外壳接缝逐段释放卡扣；不要用金属刀片伸到 PCB 附近，不要猛拉
-   天线线缆。卡扣具体分布可参考 FCC 内部照片：
-   - <https://device.report/m/74a5883994bfafb18b315eab9f79aa8d31be53b724b47b9b7501cb9168a83eed>
-   - <https://device.report/m/79ebc4a76a3f9db4a64dd8d985ab373a6e08484aecc50bc6f6382a0f427c5e2e>
-   - 论坛拆机入口：<https://forum.openwrt.org/t/spectrum-sbe1v1k-ipq9574-openwrt-support/245244/77>
+断电并拔掉所有网线，拆下底部两颗螺丝，用塑料撬片沿外壳接缝撬开卡扣即可。
+不要用金属刀片伸到 PCB 附近，不要硬拉天线线缆。
 
 ### 4.2 串口焊盘与接线
 
 - 串口参数：**115200 8N1**，逻辑电平 **1.8 V**。
-- 焊盘为绿色 PCB 边缘白色丝印框内的 4 个孔（论坛照片从左到右标注为
-  `RX TX GND VCC`）：
-  - 照片：<https://forum.openwrt.org/uploads/default/original/3X/1/4/14ec6bc7f27c90affed6211b4129a60139b0d8f1.jpeg>
-  - 帖子：<https://forum.openwrt.org/t/spectrum-sbe1v1k-ipq9574-openwrt-support/245244/33>
+- 焊盘在绿色 PCB 边缘白色丝印框内，共 4 个孔：
+
+  ![SBE1V1K 串口焊盘](images/http-uboot/serial-pads.jpg)
+
+  照片中从左到右为 `RX TX GND VCC`（以实际板子丝印/走线为准）。
+
 - 接线原则：
   - 路由器 TX → USB-TTL 的 RX
   - 路由器 RX → USB-TTL 的 TX
@@ -302,8 +299,7 @@ sha256sum -c SHA256SUMS
   - **不要用 USB-TTL 的 VCC 给路由器供电**；VCC 只作为 1.8 V 电平参考点
     （下文 CLK 短接也接到这个参考点）。
 - 接线/焊接必须**断电**进行。
-- ⚠️ 论坛有人误把 12 V 加到风扇测速线并损坏设备；不要向风扇 TACH/PWM 或任何
-  未知测试点注入电压。
+- ⚠️ 不要向风扇测速线或任何未知测试点注入电压（有人误接 12 V 损坏过设备）。
 
 ### 4.3 电脑串口终端
 
@@ -316,11 +312,10 @@ sha256sum -c SHA256SUMS
 
 ### 4.4 eMMC CLK 位置
 
-参考论坛照片（彩色手绘标注了 `clk`、`VCCQ 1.8V`、`gnd`、`VCC 3.8V`、
-`dat0`～`dat3`、`rst`，位于屏蔽罩下方、`RP105` 附近）：
+eMMC 引脚位置（屏蔽罩下方、`RP105` 附近）如下，图中已标注 `clk`、`VCCQ 1.8V`、
+`gnd`、`VCC 3.8V`、`dat0`～`dat3`、`rst`：
 
-- 照片：<https://forum.openwrt.org/uploads/default/original/3X/a/c/ac53fc8ebaa771d1931796b01ad1d0ecc611a4a1.jpeg>
-- 帖子：<https://forum.openwrt.org/t/spectrum-sbe1v1k-ipq9574-openwrt-support/245244/5>
+![SBE1V1K eMMC 引脚位置（标注 clk）](images/http-uboot/emmc-pins.jpg)
 
 本教程采用 2026-07-21 更新后的设备 PR 方法：**把 eMMC `CLK` 短接到板上 UART
 `VCC`（1.8 V）参考点**，不要采用旧的 CLK 对 GND 方法。
@@ -621,7 +616,6 @@ tar：            sysupgrade-sbe1v1k/CONTROL   (BOARD=...)
 | `release/sbe1v1k-chainloader.itb` | http-uboot / chainloader，758,532 B，SHA-256 `2aad05c1ee2574874a4570367a090ebf9af66cc02d23db91365ed0b83ef5d702` |
 | <https://github.com/YYH2913/http-uboot>（分支 `sbe1v1k`） | chainloader 源码与上游 README |
 | <https://github.com/openwrt/openwrt/pull/21586> | SBE1V1K 设备支持与 eMMC glitch 安装说明 |
-| <https://forum.openwrt.org/t/spectrum-sbe1v1k-ipq9574-openwrt-support/245244> | 拆机、串口、eMMC 引脚照片讨论 |
 
 配套文档：
 
