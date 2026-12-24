@@ -17,7 +17,8 @@ BASE_IMG="${BASE_IMG:-$ROOT/prebuilt/base-v104-open.bin}"
 OVERLAY="${OVERLAY:-$HERE/rootfs}"
 OUT_DIR="${OUT_DIR:-$ROOT/out}"
 IMG_NAME="${IMG_NAME:-openwrt-ipq95xx-generic-qcom_sbe1v1k-sysupgrade-repack}"
-KERNEL_OFF=7168000
+# 7 MiB（0x700000）：chainloader mainline raw 校验要求 SquashFS 恰好从这里开始
+KERNEL_OFF=7340032
 
 [ -d "$OVERLAY" ]  || { echo "overlay dir missing: $OVERLAY" >&2; exit 1; }
 command -v unsquashfs >/dev/null || { echo "need squashfs-tools: apt install squashfs-tools" >&2; exit 1; }
@@ -69,12 +70,18 @@ mksquashfs "$WORK/rootfs" "$D/root.new" \
 }
 mv "$D/root.new" "$D/root"
 
+# chainloader 解析 sysupgrade tar 时要求 CONTROL 先于 kernel 成员；
+# 显式按 CONTROL、kernel、root 的顺序打包，避免沿用底包的旧顺序。
+[ -f "$D/CONTROL" ] || { echo "base image missing sysupgrade-sbe1v1k/CONTROL" >&2; exit 1; }
 TAR="$OUT_DIR/$IMG_NAME.bin"
 echo "== 打 tar =="
-tar -C "$WORK" -cf "$TAR" sysupgrade-sbe1v1k
+tar --format=ustar -C "$WORK" -cf "$TAR" \
+  sysupgrade-sbe1v1k/CONTROL sysupgrade-sbe1v1k/kernel sysupgrade-sbe1v1k/root
 
 RAW="$OUT_DIR/$IMG_NAME-raw.bin"
 echo "== 生成 raw =="
+KSIZE="$(stat -c%s "$D/kernel")"
+[ "$KSIZE" -le "$KERNEL_OFF" ] || { echo "kernel ($KSIZE) exceeds 7 MiB boundary" >&2; exit 1; }
 cp "$D/kernel" "$RAW"
 truncate -s "$KERNEL_OFF" "$RAW"
 cat "$D/root" >> "$RAW"
@@ -85,3 +92,4 @@ ls -l "$TAR" "$RAW"
 sha256sum "$TAR" "$RAW"
 echo
 echo "raw 布局: kernel FIT 在 0，rootfs squashfs 在偏移 $KERNEL_OFF"
+grep -abo 'hsqs' "$RAW" | head -1

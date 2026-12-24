@@ -40,7 +40,9 @@
 bin/targets/ipq95xx/generic/openwrt-ipq95xx-generic-qcom_sbe1v1k-sysupgrade.bin
 ```
 
-raw 布局：kernel FIT 在 0，rootfs squashfs 在偏移 **7168000**。
+raw 布局：kernel FIT 在 0，rootfs squashfs 在偏移 **7340032**（7 MiB，
+chainloader mainline 校验边界）；sysupgrade tar 的 `CONTROL` 排在 `kernel`
+之前。
 
 ## 直接打包（不需要 QSDK 源码）
 
