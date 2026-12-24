@@ -60,24 +60,25 @@ FanchmWRT/OAF 的应用过滤内核模块依赖**内核补丁**给 `struct nf_co
 
 ## 刷机
 
-**先备份授权**（见 `docs/DEVICE-AUTH.md`）：
+完整步骤见 [docs/HTTP-UBOOT-GUIDE.md](../docs/HTTP-UBOOT-GUIDE.md)（打包 →
+短接 CLK → 串口刷 http-uboot → 网页刷固件 → Reset 重进恢复）。
+
+- 设备已有 http-uboot：在恢复网页 **Firmware** 页上传 `*-raw.bin`；
+  首次安装 / 切换布局才需要在 **eMMC layout** 页应用 mainline 并先做 Backup；
+- 设备已能 SSH 时可保留配置写 p25/p27：
 
 ```bash
-./scripts/license-backup.sh
+cd /tmp && tar xf <bin> sysupgrade-sbe1v1k/kernel sysupgrade-sbe1v1k/root
+dd if=sysupgrade-sbe1v1k/kernel of=/dev/mmcblk0p25 bs=4096 conv=fsync
+dd if=sysupgrade-sbe1v1k/root   of=/dev/mmcblk0p27 bs=4096 conv=fsync
+sync && reboot
 ```
-
-1. **保留配置（推荐）**：SSH 写 p25/p27：
-   ```bash
-   cd /tmp && tar xf <bin> sysupgrade-sbe1v1k/kernel sysupgrade-sbe1v1k/root
-   dd if=sysupgrade-sbe1v1k/kernel of=/dev/mmcblk0p25 bs=4096 conv=fsync
-   dd if=sysupgrade-sbe1v1k/root   of=/dev/mmcblk0p27 bs=4096 conv=fsync
-   sync && reboot
-   ```
-2. **chainloader `http_recovery`**：刷 `*-raw.bin`。注意「Apply mainline layout」
-   可能重建分区/overlay，先备份配置。
 
 `sysupgrade -T` 会报 `not a valid FIT image`（QSDK platform.sh 只认 FIT 分区），
 v104 原包同样如此，不是镜像坏了。
+
+> 刷前请备份配置；如果设备此前刷过带授权校验的固件，另先备份 p27 尾部
+> 64 KiB 授权块与 p35。本仓库公开固件不启用授权校验。
 
 ## 刷机后
 

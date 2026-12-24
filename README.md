@@ -30,7 +30,8 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 - 产物：`out/openwrt-ipq95xx-generic-qcom_sbe1v1k-sysupgrade-fanchmwrt-26.11*.bin`；
 - 含：FanchmWRT 中文界面、`fwxd`/`fwx.ko`（移植版，无内核补丁）、在线特征库、
   `uci.so`；
-- **不含授权校验**；刷机与限制说明见
+- **不含授权校验**；刷机完整步骤见
+  [`docs/HTTP-UBOOT-GUIDE.md`](docs/HTTP-UBOOT-GUIDE.md)，集成/限制说明见
   [`integration/README.md`](integration/README.md)、
   [`docs/FANCHMWRT-INTEGRATION.md`](docs/FANCHMWRT-INTEGRATION.md)；
 - 从源码重建用户态：`integration/build/00-fetch-sources.sh` +
@@ -133,11 +134,15 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 ├── README.md                 本文件
 ├── LICENSE                   GPL-2.0
 ├── docs/
-│   ├── BUILD-GUIDE.md        从 QSDK 源码到固件的完整构建步骤
-│   ├── FLASH-GUIDE.md        刷机/救砖/分区安全说明
+│   ├── HTTP-UBOOT-GUIDE.md   完整刷机教程：打包 → 短接 CLK → 串口刷 http-uboot
+│   │                         → 网页刷固件 → 拔电+长按 Reset 重进恢复
+│   ├── FANCHMWRT-INTEGRATION.md  FanchmWRT 用户态集成说明
+│   ├── BUILD-GUIDE.md        从 QSDK 源码到固件的构建步骤
+│   ├── FLASH-GUIDE.md        刷机/救砖/分区安全速查
 │   └── images/               README 界面截图
 ├── feeds/                    OpenWrt feed 追加模板
 ├── prebuilt/                 预编译基础镜像（repack 用，含驱动/软件包）
+├── release/                  发布资产：sbe1v1k-chainloader.itb（http-uboot）
 └── migration/
     ├── README.md             板级覆盖层说明
     ├── apply.sh              把 tree/rootfs 应用到 QSDK 源码树
@@ -195,14 +200,20 @@ ls -l bin/targets/ipq95xx/generic/*sbe1v1k*sysupgrade.bin
 
 ## 刷机
 
-**先读 [docs/FLASH-GUIDE.md](docs/FLASH-GUIDE.md)。** 这块板子的
-http-uboot/chainloader 一旦损坏，只能短接 eMMC 恢复。核心规则：
+**完整分步教程见 [docs/HTTP-UBOOT-GUIDE.md](docs/HTTP-UBOOT-GUIDE.md)**：
+从装环境、打包固件（`*-raw.bin`），到拆机接 1.8 V 串口、短接 eMMC CLK 进
+原厂 U-Boot、TFTP 临时启动 http-uboot、网页备份/应用 mainline 布局/刷入固件，
+以及以后通过「拔电 → 按住 Reset → 上电」重新进入 http-uboot。
+铁律与速查见 [docs/FLASH-GUIDE.md](docs/FLASH-GUIDE.md)。
 
-- 绝不 `saveenv`、绝不修改 U-Boot `bootcmd`（原厂值 `aq_load_fw 0x0 && bootipq`）；
-- 绝不把 chainloader/U-Boot 写进 `0:HLOS`、`0:HLOS_1`、`boot0`、`boot1`、`rsvd_2`；
-- mainline 布局走 chainloader 的 `http_recovery`（`format=raw`）；
-- 冷启动临时启动只用 `tftpboot` + `bootm`，不要保存环境；
-- 刷机期间保持电源稳定。
+- http-uboot / chainloader 文件：`release/sbe1v1k-chainloader.itb`
+  （758,532 B，sha256 `2aad05c1…`），`release/SHA256SUMS` 可校验；
+- 这块板子的 http-uboot/chainloader 一旦损坏，只能短接 eMMC 恢复。核心规则：
+  - 绝不 `saveenv`、绝不修改原厂 U-Boot `bootcmd`（原厂值 `aq_load_fw 0x0 && bootipq`）；
+  - 绝不把 chainloader/U-Boot 手工写进 `0:HLOS`、`0:HLOS_1`、`boot0`、`boot1`、`rsvd_2`；
+  - mainline 布局走 chainloader 的 `http_recovery`（Firmware 页上传 `*-raw.bin`）；
+  - 冷启动临时启动只用 `tftpboot` + `bootm`，不要保存环境；
+  - 刷机期间保持电源稳定。
 
 ## 范围与限制
 

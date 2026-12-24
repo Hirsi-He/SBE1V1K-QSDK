@@ -3,6 +3,10 @@
 本指南说明如何用你自行持有的 QSDK 14.0 源码 + 本仓库的板级覆盖层，
 构建 SBE1V1K（Askey RTQ7300T，IPQ9574）的 sysupgrade 固件。
 
+> **从装环境、打包到刷机的完整流程**（含免源码快速打包、短接 CLK、串口刷
+> http-uboot、网页刷固件）见 [HTTP-UBOOT-GUIDE.md](HTTP-UBOOT-GUIDE.md)。
+> 本文只讲源码构建细节和常见问题。
+>
 > 只改 rootfs（脚本/配置/文件/软件包）不需要 QSDK 源码：直接用
 > `prebuilt/` 的预编译底包 + `migration/repack.sh`，见仓库 README。
 >
@@ -12,18 +16,15 @@
 
 ## 1. 环境
 
-- Windows 10/11 + **WSL2 Debian**（或原生 Debian/Ubuntu）
+- Windows 10/11 + **WSL2 Debian/Ubuntu**（或原生 Linux）
 - 磁盘 ≥ 100 GB；内存 ≥ 16 GB（建议 32 GB）
-- 构建目录必须在 **WSL 的 ext4** 里，**不要**放在 `/mnt/c`（大小写/权限/
-  性能都会出问题）
-- 常用依赖：
-
-```bash
-sudo apt update
-sudo apt install -y build-essential git python3 python3-distutils \
-  gawk gettext unzip file libncurses-dev libssl-dev rsync \
-  flex bison libelf-dev bc cpio squashfs-tools
-```
+- 构建目录必须在 **WSL 的 ext4** 里，**不要**放在 `/mnt/c`
+- 依赖安装、PATH、磁盘检查等完整步骤见
+  [HTTP-UBOOT-GUIDE.md §2](HTTP-UBOOT-GUIDE.md#2-在-pc-上准备构建--打包环境)
+  （需要 `build-essential clang flex bison g++ gawk gcc-multilib
+  g++-multilib gettext git libncurses-dev libssl-dev python3-setuptools rsync
+  swig unzip zlib1g-dev file wget bc bzip2 libelf-dev liblzma-dev python3-dev
+  time xxd zstd cpio squashfs-tools`）。
 
 ## 2. 准备 QSDK 源码（自备）
 
@@ -89,15 +90,18 @@ make -j"$(nproc)"
 bin/targets/ipq95xx/generic/openwrt-ipq95xx-generic-qcom_sbe1v1k-sysupgrade.bin
 ```
 
-这是 OpenWrt sysupgrade tar（内含 `sysupgrade-sbe1v1k/kernel` 和 `root`）。
-mainline 布局的 raw 写入方式：
+这是 OpenWrt sysupgrade tar（内含 `sysupgrade-sbe1v1k/CONTROL`、`kernel` 和
+`root`）。如果把它转成 chainloader 用的 raw（`migration/repack.sh` /
+`integration/build/07-image.sh` 会生成 `-raw.bin`）：
 
 ```
 offset 0          kernel FIT
-offset 7168000    rootfs squashfs
+offset 7340032    rootfs squashfs（7 MiB，chainloader mainline 校验边界）
 ```
 
-即 `raw = kernel + 0 填充到 7168000 + rootfs`。刷机方法见
+即 `raw = kernel + 0 填充到 7 MiB + rootfs`。chainloader 也接受 sysupgrade tar，
+但要求 `CONTROL` 成员排在 `kernel` 之前；仓库的打包脚本已按此顺序生成。
+刷机方法与完整教程见 [HTTP-UBOOT-GUIDE.md](HTTP-UBOOT-GUIDE.md) 和
 [FLASH-GUIDE.md](FLASH-GUIDE.md)。
 
 ## 7. 覆盖后自检
@@ -116,6 +120,8 @@ offset 7168000    rootfs squashfs
 | 链接缺 `ARCH_QCOM`/`QCOM_SCM`/`QCOM_SMEM` | 不要 `olddefconfig`，恢复 `seed/config` 后重编 |
 | `unsquashfs`/`mksquashfs` 找不到 | `sudo apt install squashfs-tools` |
 | 镜像 rootfs 解包不完整 | 打包前确认 `<root>/www/index.html` 存在 |
+| chainloader 拒绝 raw 固件 | raw 的 squashfs 必须在 7 MiB（7340032）边界，用仓库脚本重新打包 |
+| chainloader 拒绝 sysupgrade tar | tar 里 `CONTROL` 必须在 `kernel` 之前，用仓库脚本重新打包或直接刷 `-raw.bin` |
 | WiFi 不出现 | 确认 `/etc/modules.d/ath12k` 同时加载 `ath12k` 和 `ath12k_wifi7` |
 
 ## 9. 范围

@@ -8,6 +8,7 @@ __pycache__/
 .config.old
 *.bin
 *.itb
+!release/sbe1v1k-chainloader.itb
 *.fit
 *.squashfs
 *.ko

@@ -102,4 +102,6 @@ fwx.ko sha256 `ff73a0a7…`。
 
 `sysupgrade -T` 报 `not a valid FIT image` 是 QSDK `platform.sh` 只认 FIT
 分区的正常现象，v104 原包同样如此；用 chainloader `http_recovery` 刷 raw，
-或 SSH 内直接写 p25/p27（`integration/README.md`）。
+或 SSH 内直接写 p25/p27（`integration/README.md`）。完整刷机步骤（含首次
+安装 http-uboot、重置键重进恢复页）见
+[docs/HTTP-UBOOT-GUIDE.md](HTTP-UBOOT-GUIDE.md)。
