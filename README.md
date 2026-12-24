@@ -105,30 +105,6 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 - 判断硬件加速：有线看 `ecm_ppe_ipv4/tcp_accelerated_count`，WiFi 看
   `ppe_ds_node_stats Tx_pkts`，不是 `ppe_vp` 的 `Tx_packets`。
 
-## 界面截图
-
-### Wi-Fi 多频合一 / MLO
-
-![Wi-Fi 多频合一](docs/images/wifi-multiband.png)
-
-![MLO 多链路](docs/images/wifi-mlo.png)
-
-多频合一让 2.4G/5G/6G 使用同一 SSID/密码；MLO 可让同一终端同时使用多个频段
-（需先开启多频合一）。截图中的开/关为界面配置项，保存后生效。
-
-### 风扇温控
-
-![风扇温控曲线](docs/images/fan-control.png)
-
-自动 / 静音 / 性能 / 全速四种模式；曲线可拖动调整，截图时约 **51°C / 1143 RPM**。
-
-### LED 场景
-
-![LED 配置](docs/images/led-control.png)
-
-启动中 / 正常工作 / 异常三场景；颜色、动作（常亮/闪烁/呼吸/彩虹）、亮度、
-速度均可配置，WAN 异常 90 秒自动切到异常。
-
 ## 目录结构
 
 ```
@@ -141,7 +117,7 @@ Linux 6.6 / 开源 ath12k** 的板级适配源码、打包脚本和构建说明�
 │   ├── FANCHMWRT-INTEGRATION.md  FanchmWRT 用户态集成说明
 │   ├── BUILD-GUIDE.md        从 QSDK 源码到固件的构建步骤
 │   ├── FLASH-GUIDE.md        刷机/救砖/分区安全速查
-│   └── images/               README 界面截图
+│   └── images/               文档图片
 ├── feeds/                    OpenWrt feed 追加模板
 ├── prebuilt/                 预编译基础镜像（repack 用，含驱动/软件包）
 ├── release/                  发布资产：sbe1v1k-chainloader.itb（http-uboot）
