@@ -148,6 +148,11 @@ fix_misc() {
 		uci -q get dhcp.@dnsmasq[0].rebind_domain | grep -qw "$d" || \
 			uci -q add_list dhcp.@dnsmasq[0].rebind_domain="$d"
 	done
+	# offline.specialcdnstatus.com 上游解析到 169.254.254.254，虽在 rebind_domain
+	# 白名单里仍偶发 dnsmasq "possible DNS-rebind attack detected" warn；
+	# 直接本地应答该域名（A=169.254.254.254），不再向上游转发/触发 rebind 检查。
+	uci -q get dhcp.@dnsmasq[0].address | grep -q "offline.specialcdnstatus.com" || \
+		uci -q add_list dhcp.@dnsmasq[0].address='/offline.specialcdnstatus.com/169.254.254.254'
 	# ddns-scripts 的默认占位服务（yourhost.example.com）启动即报 warn，
 	# 删除占位段；用户自己配置的真实 DDNS 段保留。
 	local _s

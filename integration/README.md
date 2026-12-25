@@ -87,6 +87,20 @@ FanchmWRT/OAF 的应用过滤内核模块依赖**内核补丁**给 `struct nf_co
 - **verification**：冷启动后 `logread` 的 err/warn 为空、`dmesg -r` 无 `<0>~<4>`，
   Wi-Fi 7/MLO、2.5G WAN、NSS/PPE/ECM、fwx 均正常。
 
+### 多频/MLO 日志收尾（2026-12-26，logfix2）
+
+分析 12-24 晚~12-25 晚日志确认：空闲 inactivity 断开、客户端主动重连、偶发
+`auth_reject` notice 与 `did not acknowledge authentication response` 属正常
+Wi-Fi/MLO 省电与重试行为，保留；仅修两处异常：
+
+- **hostapd MSCS 日志**：`enable_mscs=0` 时 Wi-Fi 7 终端发 Robust AV/MSCS 请求会
+  打两条 `MSG_ERROR`；`patches/hostapd-log-level/` 增加 `0xe5884`、`0xe5854`
+  两处二进制补丁降为 `MSG_DEBUG`（`files/usr/sbin/hostapd` sha256
+  `444dc16b5282f3516a800ae6fd26d012fe8f9bfe5415ffad8fbfeacc81c4bf21`）；
+- **dnsmasq DNS-rebind 警告**：`offline.specialcdnstatus.com` 上游解析到
+  `169.254.254.254`，虽在 `rebind_domain` 仍偶发 warn；`files/etc/init.d/sbe1v1k-defaults`
+  增加 `address=/offline.specialcdnstatus.com/169.254.254.254` 本地静态应答。
+
 ## 刷机
 
 完整步骤见 [docs/HTTP-UBOOT-GUIDE.md](../docs/HTTP-UBOOT-GUIDE.md)（打包 →
